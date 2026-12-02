@@ -136,6 +136,7 @@ hooks = [
       'python3',
       'src/electron/script/apply_all_patches.py',
       'src/electron/patches/config.json',
+      'src/electron/patches/cherry/config.json',
     ],
   },
   {
