@@ -1,0 +1,7 @@
+import("//electron/build/args/release.gn")
+
+# Cherry Studio custom Electron release build overrides.
+# Keep Cherry-specific GN flags here instead of modifying upstream release.gn.
+#
+# Optional overrides (uncomment as needed):
+# chrome_pgo_phase = 0
