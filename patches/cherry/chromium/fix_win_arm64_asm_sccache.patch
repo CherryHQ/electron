@@ -1,0 +1,29 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cherry Studio Build <build@cherry-ai.com>
+Date: Thu, 3 Dec 2026 00:00:00 +0800
+Subject: fix: omit cc_wrapper for win arm64 clang-cl asm rule
+
+Chromium's Windows arm64 asm rule invokes clang-cl.exe with GCC-style
+`-o{{output}}` instead of `/Fo{{output}}`. When `cc_wrapper = "sccache"`
+is set, sccache's clang-cl parser does not recognize `-o` and fails to
+locate the compiled `.obj` output. Omit `cl_prefix` for the arm64 asm
+rule when `toolchain_cc_wrapper != ""` (matching x64 llvm-ml, which does
+not use `cl_prefix`), while keeping C/C++ compilation wrapped in sccache.
+
+diff --git a/build/toolchain/win/toolchain.gni b/build/toolchain/win/toolchain.gni
+index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+--- a/build/toolchain/win/toolchain.gni
++++ b/build/toolchain/win/toolchain.gni
+@@ -288,7 +288,11 @@ template("msvc_toolchain") {
+ 
+       if (toolchain_args.current_cpu == "arm64") {
+         if (toolchain_is_clang) {
+-          ml = "${cl_prefix}${_clang_bin_path}/clang-cl${_exe} --target=aarch64-pc-windows"
++          if (toolchain_cc_wrapper != "") {
++            ml = "${_clang_bin_path}/clang-cl${_exe} --target=aarch64-pc-windows"
++          } else {
++            ml = "${cl_prefix}${_clang_bin_path}/clang-cl${_exe} --target=aarch64-pc-windows"
++          }
+           if (host_os == "win") {
+             # Flip the slashes so that copy/paste of the command works.
+             ml = string_replace(ml, "/", "\\")
