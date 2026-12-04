@@ -77,7 +77,13 @@ for arch in "${arch_list[@]}"; do
   fi
 
   log "ninja $out ${targets[*]}"
-  ninja -C "$out" -j "$JOBS" "${targets[@]}"
+  # Compilers occasionally segfault under Rosetta/virtualization; ninja resumes
+  # where it stopped, so retry a couple of times before giving up.
+  for attempt in 1 2 3; do
+    if ninja -C "$out" -j "$JOBS" "${targets[@]}"; then break; fi
+    if [ $attempt = 3 ]; then echo "ninja failed 3 times" >&2; exit 1; fi
+    echo "::warning::ninja $out failed (attempt $attempt), retrying"
+  done
   endlog
 
   log "verify $out/dist.zip"
