@@ -29,6 +29,14 @@ fi
 docker --context "$CTX" start "$CONTAINER" >/dev/null
 docker --context "$CTX" cp "$HERE/build-tree.sh" "$CONTAINER:/work/bin/cherry-build-tree.sh"
 
+# The container env points HTTP(S)_PROXY at the host proxy (192.168.5.2:6152);
+# drop it when that proxy is down so git/curl connect directly.
+proxy_env=""
+if ! "$HERE/proxy-reachable.sh"; then
+  echo "[cherry-ci] host proxy unreachable, building without proxy"
+  proxy_env="unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy;"
+fi
+
 # /artifacts in the container is $CHERRY_BUILD_ROOT/artifacts on the host.
-docker --context "$CTX" exec "$CONTAINER" bash -lc "umask 0022 && chmod +x /work/bin/cherry-build-tree.sh && \
+docker --context "$CTX" exec "$CONTAINER" bash -lc "$proxy_env umask 0022 && chmod +x /work/bin/cherry-build-tree.sh && \
   /work/bin/cherry-build-tree.sh /work linux '$REF' '$VERSION' '$ARCHS' '/artifacts/$OUT_SUB' '${CHERRY_LINUX_JOBS:-32}'"

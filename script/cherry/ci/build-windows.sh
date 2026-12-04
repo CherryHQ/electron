@@ -46,7 +46,14 @@ mkdir -p "$BUILD_ROOT/win-scripts" "$BUILD_ROOT/artifacts/$OUT_SUB"
 cp "$HERE/build-windows.ps1" "$BUILD_ROOT/win-scripts/cherry-ci-build.ps1"
 
 out_win=${OUT_SUB//\//\\}
+# The guest reaches the host proxy port via the Parallels gateway 10.211.55.2.
+proxy_arg="-Proxy none"
+if "$HERE/proxy-reachable.sh"; then
+  port=${CHERRY_HOST_PROXY##*:}
+  proxy_arg="-Proxy http://10.211.55.2:${port%%/*}"
+fi
+echo "[cherry-ci] guest proxy: $proxy_arg"
 # Long PowerShell command lines hang the guest agent; always invoke a .ps1 file.
-prlctl exec "$VM" cmd /c "powershell -NoProfile -InputFormat None -ExecutionPolicy Bypass -File \\\\Mac\\win-scripts\\cherry-ci-build.ps1 -Ref $REF -Version $VERSION -Archs $ARCHS -OutSub $out_win -Jobs ${CHERRY_WIN_JOBS:-14} < NUL"
+prlctl exec "$VM" cmd /c "powershell -NoProfile -InputFormat None -ExecutionPolicy Bypass -File \\\\Mac\\win-scripts\\cherry-ci-build.ps1 -Ref $REF -Version $VERSION -Archs $ARCHS -OutSub $out_win $proxy_arg -Jobs ${CHERRY_WIN_JOBS:-14} < NUL"
 
 ls -l "$BUILD_ROOT/artifacts/$OUT_SUB"
