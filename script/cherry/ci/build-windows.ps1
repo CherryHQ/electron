@@ -5,12 +5,12 @@ param(
   [Parameter(Mandatory = $true)][string]$Version,
   [string]$Archs = "x64,arm64",
   [Parameter(Mandatory = $true)][string]$OutSub,
+  [string]$Proxy = "none",
   [int]$Jobs = 14
 )
 # Native tools write to stderr; rely on explicit exit code checks instead.
 $ErrorActionPreference = "Continue"
 
-$Proxy = "http://10.211.55.2:6152"
 $env:PATH = "E:\bin;E:\depot_tools;C:\Program Files\Git\cmd;C:\Program Files\nodejs;" + $env:PATH
 $env:DEPOT_TOOLS_WIN_TOOLCHAIN = "0"
 $env:vs2026_install = "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools"
@@ -18,9 +18,15 @@ $env:WINDOWSSDKDIR = "C:\Program Files (x86)\Windows Kits\10"
 $env:GIT_CACHE_PATH = "E:\git-cache"
 $env:SCCACHE_DIR = "E:\sccache"
 $env:SCCACHE_CACHE_SIZE = "150G"
-$env:HTTP_PROXY = $Proxy
-$env:HTTPS_PROXY = $Proxy
-$env:NO_PROXY = "localhost,127.0.0.1,10.211.55.0/24"
+if ($Proxy -and $Proxy -ne "none") {
+  Write-Output "[cherry-ci] using proxy $Proxy"
+  $env:HTTP_PROXY = $Proxy
+  $env:HTTPS_PROXY = $Proxy
+  $env:NO_PROXY = "localhost,127.0.0.1,10.211.55.0/24"
+} else {
+  Write-Output "[cherry-ci] no proxy, connecting directly"
+  Remove-Item Env:HTTP_PROXY, Env:HTTPS_PROXY -ErrorAction SilentlyContinue
+}
 $env:SENTRYCLI_SKIP_DOWNLOAD = "1"
 $env:NODE_USE_ENV_PROXY = "0"
 

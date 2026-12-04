@@ -10,9 +10,13 @@ export PATH="$BUILD_ROOT/depot_tools:/opt/homebrew/bin:$PATH"
 export GIT_CACHE_PATH="$BUILD_ROOT/git-cache"
 export SCCACHE_DIR="$BUILD_ROOT/sccache"
 export SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-150G}
-if [ -n "${CHERRY_HOST_PROXY:-}" ]; then
+unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
+if "$HERE/proxy-reachable.sh"; then
+  echo "[cherry-ci] using proxy $CHERRY_HOST_PROXY"
   export HTTP_PROXY=$CHERRY_HOST_PROXY HTTPS_PROXY=$CHERRY_HOST_PROXY
   export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24,10.211.55.0/24
+else
+  echo "[cherry-ci] proxy ${CHERRY_HOST_PROXY:-<unset>} unreachable, connecting directly"
 fi
 
 exec "$HERE/build-tree.sh" "$BUILD_ROOT/mac" mac "$REF" "$VERSION" "$ARCHS" \
