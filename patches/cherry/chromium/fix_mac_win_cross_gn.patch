@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Cherry Studio Build <build@cherry-ai.com>
+Date: Fri, 4 Dec 2026 00:00:00 +0800
+Subject: fix: allow macOS-to-Windows cross-compilation GN generation
+
+1. In build/config/mac/mac_sdk.gni, allow blink scripts.gni (which imports
+   mac_sdk.gni whenever host_os == "mac") to evaluate inside secondary win
+   toolchains when target_os == "win" (needed for win-arm64's win_clang_x64
+   secondary toolchain).
+2. In chrome/installer/mini_installer/BUILD.gn, declare the explicit dep on
+   //v8:run_mksnapshot_default when use_v8_context_snapshot is false (which
+   Chromium disables for cross-OS Windows builds) so snapshot_blob.bin has
+   a valid generating dependency path.
+
+diff --git a/build/config/mac/mac_sdk.gni b/build/config/mac/mac_sdk.gni
+index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+--- a/build/config/mac/mac_sdk.gni
++++ b/build/config/mac/mac_sdk.gni
+@@ -12,7 +12,7 @@ import("//build_overrides/build.gni")
+ 
+ # Allow Android builds on macOS
+ assert(current_os == "mac" || current_toolchain == default_toolchain ||
+-       target_os == "android")
++       target_os == "android" || target_os == "win")
+ 
+ declare_args() {
+   # The following two variables control the minimum supported version for
+diff --git a/chrome/installer/mini_installer/BUILD.gn b/chrome/installer/mini_installer/BUILD.gn
+index 1111111111111111111111111111111111111111..2222222222222222222222222222222222222222 100644
+--- a/chrome/installer/mini_installer/BUILD.gn
++++ b/chrome/installer/mini_installer/BUILD.gn
+@@ -239,6 +239,7 @@ action("mini_installer_archive") {
+     }
+     if (!use_v8_context_snapshot || include_both_v8_snapshots) {
+       inputs += [ "$root_out_dir/snapshot_blob.bin" ]
++      deps += [ "//v8:run_mksnapshot_default" ]
+       args += [ "--include_snapshotblob=1" ]
+     }
+   }

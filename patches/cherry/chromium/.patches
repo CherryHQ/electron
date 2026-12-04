@@ -1,1 +1,2 @@
 fix_win_arm64_asm_sccache.patch
+fix_mac_win_cross_gn.patch
