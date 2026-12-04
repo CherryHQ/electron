@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Incrementally build Electron dist zips in a persistent gclient checkout.
-# Runs natively on macOS and inside the persistent Linux build container.
+# Runs natively on macOS (mac + win cross-compile) and inside the persistent
+# Linux build container.
 #
-# Usage: build-tree.sh <gclient_root> <mac|linux> <ref> <version> <archs> <out_dir> <jobs>
+# Usage: build-tree.sh <gclient_root> <mac|linux|win> <ref> <version> <archs> <out_dir> <jobs>
 #   gclient_root  directory containing .gclient and src/
 #   ref           CherryHQ/electron commit SHA (or branch/tag) to build
 #   version       Electron version baked into the binary, e.g. 45.2.2
@@ -14,13 +15,30 @@ ROOT=$1 PLATFORM=$2 REF=$3 VERSION=$4 ARCHS=$5 OUT_DIR=$6 JOBS=$7
 REPO_URL=${CHERRY_ELECTRON_REPO_URL:-https://github.com/CherryHQ/electron.git}
 
 case "$PLATFORM" in
-  mac) DIST_PLATFORM=darwin ;;
-  linux) DIST_PLATFORM=linux ;;
+  mac)   DIST_PLATFORM=darwin; OUT_PREFIX=out/Release- ;;
+  linux) DIST_PLATFORM=linux;  OUT_PREFIX=out/Release- ;;
+  win)   DIST_PLATFORM=win32;  OUT_PREFIX=out/Release-win- ;;
   *) echo "unknown platform: $PLATFORM" >&2; exit 2 ;;
 esac
 
 log() { echo "::group::[cherry-ci] $*"; }
 endlog() { echo "::endgroup::"; }
+
+sha256_tool() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$@"
+  else
+    sha256sum "$@"
+  fi
+}
+
+compute_sync_fingerprint() {
+  (
+    cd "$ROOT"
+    sha256_tool .gclient src/electron/DEPS src/electron/yarn.lock
+    find src/electron/patches -type f | LC_ALL=C sort | xargs sha256_tool
+  ) | sha256_tool | awk '{print $1}'
+}
 
 mkdir -p "$OUT_DIR"
 git config --global --add safe.directory '*' >/dev/null 2>&1 || true
@@ -32,12 +50,39 @@ git -C "$ROOT/src/electron" checkout -f --detach FETCH_HEAD
 git -C "$ROOT/src/electron" log -1 --oneline
 endlog
 
-log "gclient sync (reapplies electron + cherry patches)"
-(cd "$ROOT" && gclient sync -f --with_branch_heads --with_tags)
-endlog
+fp_file="$ROOT/.cherry-sync-fingerprint"
+new_fp=$(compute_sync_fingerprint)
+old_fp=$(cat "$fp_file" 2>/dev/null || true)
+
+need_sync=0
+if [ "${CHERRY_FORCE_SYNC:-0}" = 1 ]; then
+  need_sync=1
+elif [ "$new_fp" != "$old_fp" ]; then
+  need_sync=1
+elif [ ! -f "$ROOT/src/build/util/LASTCHANGE" ]; then
+  need_sync=1
+elif [ "$PLATFORM" = win ] && [ ! -f "$ROOT/src/build/win_toolchain.json" ]; then
+  need_sync=1
+fi
+
+if [ "$need_sync" = 1 ]; then
+  log "gclient sync (reapplies electron + cherry patches)"
+  (cd "$ROOT" && gclient sync -f --with_branch_heads --with_tags)
+  printf '%s\n' "$new_fp" >"$fp_file"
+  endlog
+else
+  echo "[cherry-ci] DEPS/patches unchanged ($new_fp); skipping gclient sync -f"
+fi
 
 if command -v sccache >/dev/null 2>&1; then
+  want_gb=${SCCACHE_CACHE_SIZE:-150G}
+  want_gb=${want_gb%[Gg]}
   sccache --start-server >/dev/null 2>&1 || true
+  if ! sccache --show-stats 2>/dev/null | grep -qE "Max cache size[[:space:]]+${want_gb} GiB"; then
+    echo "[cherry-ci] restarting sccache server to enforce ${want_gb} GiB max cache size"
+    sccache --stop-server >/dev/null 2>&1 || true
+    sccache --start-server >/dev/null 2>&1 || true
+  fi
   sccache --zero-stats >/dev/null 2>&1 || true
 fi
 
@@ -45,11 +90,14 @@ cd "$ROOT/src"
 first=1
 IFS=',' read -ra arch_list <<<"$ARCHS"
 for arch in "${arch_list[@]}"; do
-  out="out/Release-$arch"
+  out="${OUT_PREFIX}${arch}"
   log "gn gen $out"
   mkdir -p "$out"
   {
     echo 'import("//electron/build/args/cherry_release.gn")'
+    if [ "$PLATFORM" = win ]; then
+      echo 'target_os = "win"'
+    fi
     echo "target_cpu = \"$arch\""
     echo "override_electron_version = \"$VERSION\""
     echo 'cc_wrapper = "sccache"'
@@ -87,8 +135,17 @@ for arch in "${arch_list[@]}"; do
   endlog
 
   log "verify $out/dist.zip"
-  python3 electron/script/zip_manifests/check-zip-manifest.py \
-    "$out/dist.zip" "electron/script/zip_manifests/dist_zip.$PLATFORM.$arch.manifest"
+  manifest="electron/script/zip_manifests/dist_zip.$PLATFORM.$arch.manifest"
+  if [ "$PLATFORM" = win ] && [ "$(uname -s)" = Darwin -o "$(uname -s)" = Linux ]; then
+    # Cross-OS Windows builds disable use_v8_context_snapshot in Chromium and ship
+    # snapshot_blob.bin instead of v8_context_snapshot.bin.
+    tmp_manifest=$(mktemp)
+    grep -vx 'v8_context_snapshot\.bin' "$manifest" >"$tmp_manifest"
+    python3 electron/script/zip_manifests/check-zip-manifest.py "$out/dist.zip" "$tmp_manifest"
+    rm -f "$tmp_manifest"
+  else
+    python3 electron/script/zip_manifests/check-zip-manifest.py "$out/dist.zip" "$manifest"
+  fi
   cp "$out/dist.zip" "$OUT_DIR/electron-v$VERSION-$DIST_PLATFORM-$arch.zip"
   if [ "$PLATFORM" = mac ] && [ $first = 1 ]; then
     cp "$out/gen/node_headers.tar.gz" "$OUT_DIR/node-v$VERSION-headers.tar.gz"

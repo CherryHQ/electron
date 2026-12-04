@@ -599,7 +599,7 @@ source_set("electron_lib") {
     "//v8:v8_libplatform",
   ]
 
-  if (v8_use_external_startup_data && use_v8_context_snapshot &&
+  if (v8_use_external_startup_data &&
       current_toolchain == default_toolchain) {
     deps += [ ":mksnapshot_checksum_gen" ]
   }
@@ -1101,17 +1101,21 @@ if (electron_generate_js2c_code_cache) {
 # of toolchain, so this is only well-formed in the default toolchain (where
 # $root_out_dir == $root_build_dir). It is also only needed there -- only the
 # shipped framework reads snapshot_checksum.h.
-if (current_toolchain == default_toolchain) {
+if (current_toolchain == default_toolchain && v8_use_external_startup_data) {
   action("mksnapshot_checksum_gen") {
     script = "build/checksum_header.py"
 
     outputs = [ "$target_gen_dir/snapshot_checksum.h" ]
-    inputs = [ "$root_out_dir/$v8_context_snapshot_filename" ]
+    if (use_v8_context_snapshot) {
+      inputs = [ "$root_out_dir/$v8_context_snapshot_filename" ]
+      deps = [ "//tools/v8_context_snapshot" ]
+    } else {
+      inputs = [ "$root_out_dir/snapshot_blob.bin" ]
+      deps = [ "//v8:run_mksnapshot_default" ]
+    }
     args = rebase_path(inputs)
 
     args += rebase_path(outputs)
-
-    deps = [ "//tools/v8_context_snapshot" ]
   }
 }
 

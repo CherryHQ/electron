@@ -2,9 +2,9 @@ name: Cherry Electron Build
 
 # Builds Cherry's custom Electron (cherry branch: upstream + patches/cherry) for
 # darwin/linux/win32 x64+arm64 on the self-hosted "electron-build" runner
-# (Mac Studio: native macOS, Colima container for Linux, Parallels VM for
-# Windows). Build trees and sccache caches persist on the host, so reruns are
-# incremental.
+# (Mac Studio: native macOS + bare-metal mac->win cross-compile, Colima
+# container for Linux). Build trees and sccache caches persist on the host, so
+# reruns are incremental.
 #
 # SECURITY: this public repo runs on a self-hosted runner. Never add
 # pull_request / pull_request_target / issue_comment triggers here.
@@ -25,8 +25,12 @@ on:
         default: ''
         type: string
       stop_vms:
-        description: 'Stop Colima / suspend Windows VM afterwards if this run started them'
+        description: 'Stop Colima afterwards if this run started it'
         default: true
+        type: boolean
+      force_sync:
+        description: 'Force full gclient sync even when DEPS and patches are unchanged'
+        default: false
         type: boolean
   push:
     tags:
@@ -44,6 +48,7 @@ env:
   CHERRY_BUILD_ROOT: /Users/cherryai002/electron-build
   CHERRY_HOST_PROXY: ${{ vars.CHERRY_HOST_PROXY || 'http://127.0.0.1:6152' }}
   CHERRY_STOP_VMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.stop_vms) && '1' || '0' }}
+  CHERRY_FORCE_SYNC: ${{ (github.event_name == 'workflow_dispatch' && inputs.force_sync) && '1' || '0' }}
   OUT_SUB: ci/${{ github.run_id }}
 
 jobs:
@@ -104,8 +109,8 @@ jobs:
     needs: prepare
     name: build (${{ matrix.os }} ${{ matrix.archs }})
     runs-on: [self-hosted, electron-build]
-    # Cold Windows builds take ~18h for both archs inside the VM.
-    timeout-minutes: 2880
+    # Cold Linux builds under Rosetta 2 can take several hours.
+    timeout-minutes: 1440
     strategy:
       fail-fast: false
       max-parallel: 1

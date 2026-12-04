@@ -1,59 +1,41 @@
 #!/usr/bin/env bash
-# macOS host: build win32 dist zips inside the Parallels "Windows 11" VM.
+# macOS host: cross-compile win32 dist zips bare-metal in ~/electron-build/mac
+# using the packaged VS/Windows SDK toolchain in ~/electron-build/win-toolchain.
 # Usage: build-windows.sh <ref> <version> <archs> <out_sub>
-# Resumes/starts the VM if needed; suspends it again afterwards when it was not
-# running before and CHERRY_STOP_VMS=1.
 set -euo pipefail
 HERE=$(cd "$(dirname "$0")" && pwd)
 REF=$1 VERSION=$2 ARCHS=${3:-x64,arm64} OUT_SUB=$4
 
-export PATH="/usr/local/bin:/opt/homebrew/bin:$PATH"
-VM=${CHERRY_WIN_VM_NAME:-Windows 11}
 BUILD_ROOT=${CHERRY_BUILD_ROOT:-$HOME/electron-build}
+TOOLCHAIN_DIR=${CHERRY_WIN_TOOLCHAIN_DIR:-$BUILD_ROOT/win-toolchain}
+export PATH="$BUILD_ROOT/depot_tools:/opt/homebrew/bin:$PATH"
+export GIT_CACHE_PATH="$BUILD_ROOT/git-cache"
+export SCCACHE_DIR="$BUILD_ROOT/sccache"
+export SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-150G}
 
-vm_state() { prlctl list -i "$VM" | awk '/^State:/{print $2}'; }
-
-started=0
-cleanup() {
-  if [ "$started" = 1 ] && [ "${CHERRY_STOP_VMS:-1}" = 1 ]; then
-    echo "[cherry-ci] suspending VM $VM"
-    prlctl suspend "$VM" || true
-  fi
-}
-trap cleanup EXIT INT TERM
-
-state=$(vm_state)
-if [ "$state" != running ]; then
-  echo "[cherry-ci] VM $VM is $state, starting"
-  started=1
-  if [ "$state" = suspended ] || [ "$state" = paused ]; then
-    prlctl resume "$VM"
-  else
-    prlctl start "$VM"
-  fi
+if [ ! -f "$TOOLCHAIN_DIR/HASH" ]; then
+  echo "missing packaged Windows toolchain HASH at $TOOLCHAIN_DIR/HASH" >&2
+  exit 1
 fi
+expected_hash=$(sed -n "s/^TOOLCHAIN_HASH = '\([^']*\)'.*/\1/p" \
+  "$BUILD_ROOT/mac/src/build/vs_toolchain.py" | head -n 1)
+if [ -z "$expected_hash" ]; then
+  echo "failed to read TOOLCHAIN_HASH from $BUILD_ROOT/mac/src/build/vs_toolchain.py" >&2
+  exit 1
+fi
+pkg_hash=$(tr -d '[:space:]' <"$TOOLCHAIN_DIR/HASH")
+export DEPOT_TOOLS_WIN_TOOLCHAIN=1
+export DEPOT_TOOLS_WIN_TOOLCHAIN_BASE_URL="$TOOLCHAIN_DIR"
+export "GYP_MSVS_HASH_${expected_hash}=${pkg_hash}"
 
-echo "[cherry-ci] waiting for Parallels guest tools"
-for _ in $(seq 1 90); do
-  if prlctl exec "$VM" cmd /c "echo ready" >/dev/null 2>&1; then break; fi
-  sleep 10
-done
-prlctl exec "$VM" cmd /c "echo ready"
-
-# The guest sees these host folders as \\Mac\<name>.
-prlctl set "$VM" --shf-host-set artifacts --path "$BUILD_ROOT/artifacts" --mode rw >/dev/null 2>&1 || true
-mkdir -p "$BUILD_ROOT/win-scripts" "$BUILD_ROOT/artifacts/$OUT_SUB"
-cp "$HERE/build-windows.ps1" "$BUILD_ROOT/win-scripts/cherry-ci-build.ps1"
-
-out_win=${OUT_SUB//\//\\}
-# The guest reaches the host proxy port via the Parallels gateway 10.211.55.2.
-proxy_arg="-Proxy none"
+unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy
 if "$HERE/proxy-reachable.sh"; then
-  port=${CHERRY_HOST_PROXY##*:}
-  proxy_arg="-Proxy http://10.211.55.2:${port%%/*}"
+  echo "[cherry-ci] using proxy $CHERRY_HOST_PROXY"
+  export HTTP_PROXY=$CHERRY_HOST_PROXY HTTPS_PROXY=$CHERRY_HOST_PROXY
+  export NO_PROXY=localhost,127.0.0.1,192.168.5.0/24,10.211.55.0/24
+else
+  echo "[cherry-ci] proxy ${CHERRY_HOST_PROXY:-<unset>} unreachable, connecting directly"
 fi
-echo "[cherry-ci] guest proxy: $proxy_arg"
-# Long PowerShell command lines hang the guest agent; always invoke a .ps1 file.
-prlctl exec "$VM" cmd /c "powershell -NoProfile -InputFormat None -ExecutionPolicy Bypass -File \\\\Mac\\win-scripts\\cherry-ci-build.ps1 -Ref $REF -Version $VERSION -Archs $ARCHS -OutSub $out_win $proxy_arg -Jobs ${CHERRY_WIN_JOBS:-14} < NUL"
 
-ls -l "$BUILD_ROOT/artifacts/$OUT_SUB"
+exec "$HERE/build-tree.sh" "$BUILD_ROOT/mac" win "$REF" "$VERSION" "$ARCHS" \
+  "$BUILD_ROOT/artifacts/$OUT_SUB" "${CHERRY_WIN_JOBS:-32}"

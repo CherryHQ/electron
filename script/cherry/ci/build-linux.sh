@@ -38,5 +38,8 @@ if ! "$HERE/proxy-reachable.sh"; then
 fi
 
 # /artifacts in the container is $CHERRY_BUILD_ROOT/artifacts on the host.
-docker --context "$CTX" exec "$CONTAINER" bash -lc "$proxy_env umask 0022 && chmod +x /work/bin/cherry-build-tree.sh && \
-  /work/bin/cherry-build-tree.sh /work linux '$REF' '$VERSION' '$ARCHS' '/artifacts/$OUT_SUB' '${CHERRY_LINUX_JOBS:-32}'"
+docker --context "$CTX" exec \
+  -e CHERRY_FORCE_SYNC="${CHERRY_FORCE_SYNC:-0}" \
+  -e SCCACHE_CACHE_SIZE="${SCCACHE_CACHE_SIZE:-150G}" \
+  "$CONTAINER" bash -lc "$proxy_env umask 0022 && chmod +x /work/bin/cherry-build-tree.sh && \
+  /work/bin/cherry-build-tree.sh /work linux '$REF' '$VERSION' '$ARCHS' '/artifacts/$OUT_SUB' '${CHERRY_LINUX_JOBS:-16}'"
