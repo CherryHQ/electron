@@ -1,0 +1,147 @@
+name: Cherry Electron Build
+
+# Builds Cherry's custom Electron (cherry branch: upstream + patches/cherry) for
+# darwin/linux/win32 x64+arm64 on the self-hosted "electron-build" runner
+# (Mac Studio: native macOS, Colima container for Linux, Parallels VM for
+# Windows). Build trees and sccache caches persist on the host, so reruns are
+# incremental.
+#
+# SECURITY: this public repo runs on a self-hosted runner. Never add
+# pull_request / pull_request_target / issue_comment triggers here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: 'Comma list of mac, linux, windows; optionally pin archs, e.g. "windows:arm64,mac"'
+        default: 'mac,linux,windows'
+        type: string
+      release_tag:
+        description: 'Publish a GitHub Release with this tag (e.g. v45.2.2-cherry.1). Empty = upload as workflow artifact only'
+        default: ''
+        type: string
+      electron_version:
+        description: 'Electron version baked into binaries/asset names. Empty = nearest upstream v* tag'
+        default: ''
+        type: string
+      stop_vms:
+        description: 'Stop Colima / suspend Windows VM afterwards if this run started them'
+        default: true
+        type: boolean
+  push:
+    tags:
+      - 'v*-cherry.*'
+      - 'cherry-v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cherry-electron-build
+  cancel-in-progress: false
+
+env:
+  CHERRY_BUILD_ROOT: /Users/cherryai002/electron-build
+  CHERRY_HOST_PROXY: ${{ vars.CHERRY_HOST_PROXY || 'http://127.0.0.1:6152' }}
+  CHERRY_STOP_VMS: ${{ (github.event_name != 'workflow_dispatch' || inputs.stop_vms) && '1' || '0' }}
+  OUT_SUB: ci/${{ github.run_id }}
+
+jobs:
+  prepare:
+    if: github.repository == 'CherryHQ/electron'
+    runs-on: [self-hosted, electron-build]
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      matrix: ${{ steps.meta.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+      - id: meta
+        name: Resolve version, release tag and platform matrix
+        env:
+          IN_PLATFORMS: ${{ inputs.platforms || 'mac,linux,windows' }}
+          IN_VERSION: ${{ inputs.electron_version }}
+          IN_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          version=${IN_VERSION#v}
+          if [ -z "$version" ]; then
+            version=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-cherry*' HEAD)
+            version=${version#v}
+          fi
+          tag=$IN_TAG
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
+          matrix=$(python3 - "$IN_PLATFORMS" <<'EOF'
+          import json, sys
+          defaults = {"mac": "arm64,x64", "linux": "x64,arm64", "windows": "x64,arm64"}
+          include = []
+          for item in filter(None, (s.strip() for s in sys.argv[1].split(","))):
+              os_, _, archs = item.partition(":")
+              if os_ not in defaults:
+                  sys.exit(f"unknown platform: {os_}")
+              archs = archs.replace("+", ",") if archs else defaults[os_]
+              include = [i for i in include if i["os"] != os_]
+              include.append({"os": os_, "archs": archs})
+          print(json.dumps({"include": include}))
+          EOF
+          )
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+          echo "release_tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
+          {
+            echo "### Cherry Electron build"
+            echo "- version: \`$version\`"
+            echo "- commit: \`$GITHUB_SHA\`"
+            echo "- release tag: \`${tag:-<none>}\`"
+            echo "- matrix: \`$matrix\`"
+          } >>"$GITHUB_STEP_SUMMARY"
+          mkdir -p "$CHERRY_BUILD_ROOT/artifacts/$OUT_SUB"
+
+  build:
+    needs: prepare
+    name: build (${{ matrix.os }} ${{ matrix.archs }})
+    runs-on: [self-hosted, electron-build]
+    # Cold Windows builds take ~18h for both archs inside the VM.
+    timeout-minutes: 2880
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script/cherry
+      - name: Build ${{ matrix.os }} (${{ matrix.archs }})
+        run: |
+          script/cherry/ci/build-${{ matrix.os }}.sh "$GITHUB_SHA" \
+            "${{ needs.prepare.outputs.version }}" "${{ matrix.archs }}" "$OUT_SUB"
+
+  publish:
+    needs: [prepare, build]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' }}
+    runs-on: [self-hosted, electron-build]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: script/cherry
+      - name: Checksums and GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.result == 'success' && needs.prepare.outputs.release_tag || '' }}
+        run: |
+          script/cherry/ci/publish.sh "$OUT_SUB" "${{ needs.prepare.outputs.version }}" "$RELEASE_TAG" "$GITHUB_SHA"
+          if [ "${{ needs.build.result }}" != success ] && [ -n "${{ needs.prepare.outputs.release_tag }}" ]; then
+            echo "::warning::Some platforms failed; release was not published. Re-run failed jobs to publish."
+          fi
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: electron-v${{ needs.prepare.outputs.version }}-cherry-${{ github.run_id }}
+          path: ${{ env.CHERRY_BUILD_ROOT }}/artifacts/${{ env.OUT_SUB }}/*
+          compression-level: 0
+          retention-days: 30
