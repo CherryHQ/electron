@@ -24,20 +24,18 @@ esac
 log() { echo "::group::[cherry-ci] $*"; }
 endlog() { echo "::endgroup::"; }
 
-sha256_tool() {
-  if command -v shasum >/dev/null 2>&1; then
-    shasum -a 256 "$@"
-  else
-    sha256sum "$@"
-  fi
-}
+if command -v shasum >/dev/null 2>&1; then
+  SHA256_CMD=(shasum -a 256)
+else
+  SHA256_CMD=(sha256sum)
+fi
 
 compute_sync_fingerprint() {
   (
     cd "$ROOT"
-    sha256_tool .gclient src/electron/DEPS src/electron/yarn.lock
-    find src/electron/patches -type f | LC_ALL=C sort | xargs sha256_tool
-  ) | sha256_tool | awk '{print $1}'
+    "${SHA256_CMD[@]}" .gclient src/electron/DEPS src/electron/yarn.lock
+    find src/electron/patches -type f | LC_ALL=C sort | xargs "${SHA256_CMD[@]}"
+  ) | "${SHA256_CMD[@]}" | awk '{print $1}'
 }
 
 mkdir -p "$OUT_DIR"
