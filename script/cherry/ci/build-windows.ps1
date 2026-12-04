@@ -89,7 +89,14 @@ foreach ($arch in $Archs.Split(",")) {
   Write-Output "::endgroup::"
 
   Write-Output "::group::[cherry-ci] ninja $out"
-  Invoke-Step "ninja -C $out -j $Jobs electron:electron_dist_zip"
+  # Compilers occasionally crash inside the VM; ninja resumes where it stopped.
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    Write-Output ">> ninja -C $out -j $Jobs electron:electron_dist_zip (attempt $attempt)"
+    cmd /c "ninja -C $out -j $Jobs electron:electron_dist_zip < NUL 2>&1"
+    if ($LASTEXITCODE -eq 0) { break }
+    if ($attempt -eq 3) { throw "ninja $out failed 3 times" }
+    Write-Output "::warning::ninja $out failed (attempt $attempt), retrying"
+  }
   Write-Output "::endgroup::"
 
   Write-Output "::group::[cherry-ci] verify $out\dist.zip"
