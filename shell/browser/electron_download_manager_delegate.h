@@ -60,10 +60,23 @@ class ElectronDownloadManagerDelegate
   void GetNextId(content::DownloadIdCallback callback) override;
 
  private:
+  struct ExplicitTargetCandidate {
+    base::FilePath save_path;
+    bool prompt = false;
+    bool use_overwrite_intermediate = false;
+    bool validate_safe_path = false;
+  };
+
   // Get the save path set on the associated api::DownloadItem object
   void GetItemSavePath(download::DownloadItem* item, base::FilePath* path);
   void GetItemSaveDialogOptions(download::DownloadItem* item,
                                 file_dialog::DialogSettings* options);
+
+  bool MaybeInvokeDownloadPolicyHandler(
+      download::DownloadItem* item,
+      const base::FilePath& default_path,
+      ExplicitTargetCandidate explicit_target,
+      download::DownloadTargetCallback* callback);
 
   void OnDownloadPathGenerated(const std::string& download_guid,
                                download::DownloadTargetCallback callback,
@@ -77,13 +90,13 @@ class ElectronDownloadManagerDelegate
   void OnDownloadPolicyDecision(
       const std::string& download_guid,
       const base::FilePath& default_path,
+      ExplicitTargetCandidate explicit_target,
       download::DownloadTargetCallback download_callback,
       std::optional<browser_apis::DownloadPolicyDecision> decision);
 
-  void ShowSaveDialogForDownload(
-      const std::string& download_guid,
-      const base::FilePath& default_path,
-      download::DownloadTargetCallback callback);
+  void ShowSaveDialogForDownload(const std::string& download_guid,
+                                 const base::FilePath& default_path,
+                                 download::DownloadTargetCallback callback);
 
   base::FilePath last_saved_directory_;
 

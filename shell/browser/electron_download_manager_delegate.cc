@@ -245,6 +245,43 @@ void ElectronDownloadManagerDelegate::ClearPendingDownloadOptions(
   pending_options_.erase(guid);
 }
 
+bool ElectronDownloadManagerDelegate::MaybeInvokeDownloadPolicyHandler(
+    download::DownloadItem* item,
+    const base::FilePath& default_path,
+    ExplicitTargetCandidate explicit_target,
+    download::DownloadTargetCallback* callback) {
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  auto* browser_context = static_cast<ElectronBrowserContext*>(
+      download_manager_->GetBrowserContext());
+  if (!browser_context || !browser_context->GetDownloadPolicyHandler())
+    return false;
+
+  content::WebContents* web_contents =
+      content::DownloadItemUtils::GetWebContents(item);
+  browser_apis::DownloadPolicyDetails details;
+  details.guid = item->GetGuid();
+  details.url = item->GetURL();
+  details.url_chain = item->GetUrlChain();
+  details.suggested_filename = item->GetSuggestedFilename();
+  details.mime_type = item->GetMimeType();
+  details.total_bytes = item->GetTotalBytes();
+  if (auto* api_wc = api::WebContents::From(web_contents))
+    details.web_contents_id = api_wc->ID();
+  details.danger_type = item->GetDangerType();
+  details.insecure_status = item->GetInsecureDownloadStatus();
+
+  browser_context->GetDownloadPolicyHandler().Run(
+      details,
+      base::BindOnce(&ElectronDownloadManagerDelegate::OnDownloadPolicyDecision,
+                     weak_ptr_factory_.GetWeakPtr(), item->GetGuid(),
+                     default_path, std::move(explicit_target),
+                     std::move(*callback)));
+  return true;
+#else
+  return false;
+#endif
+}
+
 void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
     const std::string& download_guid,
     download::DownloadTargetCallback callback,
@@ -256,38 +293,17 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
   if (!item)
     return;
 
-  content::WebContents* web_contents =
-      content::DownloadItemUtils::GetWebContents(item);
-
-  // Show save dialog if save path was not set already on item
   base::FilePath path;
   GetItemSavePath(item, &path);
-  if (path.empty()) {
-#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-    auto* browser_context = static_cast<ElectronBrowserContext*>(
-        download_manager_->GetBrowserContext());
-    if (browser_context && browser_context->GetDownloadPolicyHandler()) {
-      browser_apis::DownloadPolicyDetails details;
-      details.guid = item->GetGuid();
-      details.url = item->GetURL();
-      details.url_chain = item->GetUrlChain();
-      details.suggested_filename = item->GetSuggestedFilename();
-      details.mime_type = item->GetMimeType();
-      details.total_bytes = item->GetTotalBytes();
-      if (auto* api_wc = api::WebContents::From(web_contents))
-        details.web_contents_id = api_wc->ID();
-      details.danger_type = item->GetDangerType();
-      details.insecure_status = item->GetInsecureDownloadStatus();
+  ExplicitTargetCandidate explicit_target;
+  explicit_target.save_path = path;
+  if (MaybeInvokeDownloadPolicyHandler(item, default_path,
+                                       std::move(explicit_target), &callback)) {
+    return;
+  }
 
-      browser_context->GetDownloadPolicyHandler().Run(
-          details,
-          base::BindOnce(
-              &ElectronDownloadManagerDelegate::OnDownloadPolicyDecision,
-              weak_ptr_factory_.GetWeakPtr(), download_guid, default_path,
-              std::move(callback)));
-      return;
-    }
-#endif
+  // Show save dialog if save path was not set already on item
+  if (path.empty()) {
     ShowSaveDialogForDownload(download_guid, default_path, std::move(callback));
   } else {
     download::DownloadTargetInfo target_info;
@@ -315,8 +331,9 @@ void ElectronDownloadManagerDelegate::ShowSaveDialogForDownload(
   NativeWindow* window = nullptr;
   content::WebContents* web_contents =
       content::DownloadItemUtils::GetWebContents(item);
-  if (auto* relay =
-          web_contents ? NativeWindowRelay::FromWebContents(web_contents) : nullptr)
+  if (auto* relay = web_contents
+                        ? NativeWindowRelay::FromWebContents(web_contents)
+                        : nullptr)
     window = relay->GetNativeWindow();
 
   file_dialog::DialogSettings settings;
@@ -357,6 +374,7 @@ void ElectronDownloadManagerDelegate::ShowSaveDialogForDownload(
 void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
     const std::string& download_guid,
     const base::FilePath& default_path,
+    ExplicitTargetCandidate explicit_target,
     download::DownloadTargetCallback download_callback,
     std::optional<browser_apis::DownloadPolicyDecision> decision) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
@@ -374,35 +392,65 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
   if (decision && decision->action == "prompt") {
     if (decision->max_bytes && *decision->max_bytes > 0)
       api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
-    ShowSaveDialogForDownload(
-        download_guid,
-        decision->default_path.value_or(default_path),
-        std::move(download_callback));
+    base::FilePath fallback_default = explicit_target.save_path.empty()
+                                          ? default_path
+                                          : explicit_target.save_path;
+    ShowSaveDialogForDownload(download_guid,
+                              decision->default_path.value_or(fallback_default),
+                              std::move(download_callback));
     return;
   }
 
-  if (decision && decision->action == "allow" && decision->save_path &&
-      IsSafeDownloadSavePath(*decision->save_path)) {
-    base::FilePath save_path = *decision->save_path;
-    if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
-      api_download->SetSavePath(save_path);
-    if (decision->max_bytes && *decision->max_bytes > 0)
-      api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
+  if (decision && decision->action == "allow") {
+    if (decision->save_path) {
+      if (IsSafeDownloadSavePath(*decision->save_path)) {
+        base::FilePath save_path = *decision->save_path;
+        if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
+          api_download->SetSavePath(save_path);
+        if (decision->max_bytes && *decision->max_bytes > 0)
+          api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
 
-    download::DownloadTargetInfo target_info;
-    target_info.target_path = save_path;
-    target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
-    target_info.target_disposition =
-        download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
-    target_info.insecure_download_status = item->GetInsecureDownloadStatus();
-    std::move(download_callback).Run(std::move(target_info));
-    return;
+        download::DownloadTargetInfo target_info;
+        target_info.target_path = save_path;
+        target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
+        target_info.target_disposition =
+            download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
+        target_info.insecure_download_status =
+            item->GetInsecureDownloadStatus();
+        std::move(download_callback).Run(std::move(target_info));
+        return;
+      }
+    } else if (!explicit_target.save_path.empty() &&
+               (!explicit_target.validate_safe_path ||
+                IsSafeDownloadSavePath(explicit_target.save_path))) {
+      if (decision->max_bytes && *decision->max_bytes > 0)
+        api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
+      if (explicit_target.prompt) {
+        ShowSaveDialogForDownload(download_guid, explicit_target.save_path,
+                                  std::move(download_callback));
+        return;
+      }
+      base::FilePath save_path = explicit_target.save_path;
+      if (explicit_target.use_overwrite_intermediate) {
+        if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
+          api_download->SetSavePath(save_path);
+      }
+      download::DownloadTargetInfo target_info;
+      target_info.target_path = save_path;
+      target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
+      target_info.target_disposition =
+          explicit_target.use_overwrite_intermediate
+              ? download::DownloadItem::TARGET_DISPOSITION_OVERWRITE
+              : download::DownloadItem::TARGET_DISPOSITION_PROMPT;
+      target_info.insecure_download_status = item->GetInsecureDownloadStatus();
+      std::move(download_callback).Run(std::move(target_info));
+      return;
+    }
   }
 
   item->Cancel(/*user_cancel=*/false);
   download::DownloadTargetInfo canceled;
-  canceled.interrupt_reason =
-      download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+  canceled.interrupt_reason = download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
   std::move(download_callback).Run(std::move(canceled));
 }
 
@@ -477,6 +525,16 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
       std::move(*callback).Run(std::move(canceled));
       return true;
     }
+    ExplicitTargetCandidate explicit_target;
+    explicit_target.save_path = pending->save_path;
+    explicit_target.prompt = pending->prompt;
+    explicit_target.use_overwrite_intermediate = true;
+    explicit_target.validate_safe_path = true;
+    if (MaybeInvokeDownloadPolicyHandler(download, pending->save_path,
+                                         std::move(explicit_target),
+                                         callback)) {
+      return true;
+    }
     if (pending->prompt) {
       ShowSaveDialogForDownload(download->GetGuid(), pending->save_path,
                                 std::move(*callback));
@@ -497,6 +555,13 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
   }
 
   if (!download->GetForcedFilePath().empty()) {
+    ExplicitTargetCandidate explicit_target;
+    explicit_target.save_path = download->GetForcedFilePath();
+    if (MaybeInvokeDownloadPolicyHandler(
+            download, download->GetForcedFilePath(), std::move(explicit_target),
+            callback)) {
+      return true;
+    }
     download::DownloadTargetInfo target_info;
     target_info.target_path = download->GetForcedFilePath();
     target_info.intermediate_path = download->GetForcedFilePath();
@@ -508,6 +573,12 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
   base::FilePath save_path;
   GetItemSavePath(download, &save_path);
   if (!save_path.empty()) {
+    ExplicitTargetCandidate explicit_target;
+    explicit_target.save_path = save_path;
+    if (MaybeInvokeDownloadPolicyHandler(
+            download, save_path, std::move(explicit_target), callback)) {
+      return true;
+    }
     download::DownloadTargetInfo target_info;
     target_info.target_path = save_path;
     target_info.intermediate_path = std::move(save_path);

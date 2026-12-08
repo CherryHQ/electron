@@ -41,19 +41,10 @@ describe('cherry browser APIs contract (Phase 1 & Phase 2)', () => {
     const sessionHistoryEntry = byName.get('SessionHistory');
 
     expect(webContentsEntry?.instanceMethods?.map((m) => m.name)).toEqual(
-      expect.arrayContaining([
-        'getSecurityState',
-        'showCertificateViewer',
-        'download',
-        'fillSavedCredential'
-      ])
+      expect.arrayContaining(['getSecurityState', 'showCertificateViewer', 'download', 'fillSavedCredential'])
     );
     expect(webContentsEntry?.instanceEvents?.map((e) => e.name)).toEqual(
-      expect.arrayContaining([
-        'security-state-changed',
-        'password-save-prompt',
-        'autofill-suggestions'
-      ])
+      expect.arrayContaining(['security-state-changed', 'password-save-prompt', 'autofill-suggestions'])
     );
     expect(sessionEntry?.instanceMethods?.map((m) => m.name)).toEqual(
       expect.arrayContaining(['setNavigationSafetyHandler', 'setDownloadPolicyHandler'])
@@ -211,6 +202,25 @@ describe('cherry browser APIs contract (Phase 1 & Phase 2)', () => {
         else largeItem.once('done', (_e, state) => resolve(state));
       });
       expect(largeState).toBe('cancelled');
+
+      // Explicit savePath must still consult DownloadPolicyHandler before committing.
+      const cancelSavePath = path.join(tempDir, 'explicit-cancel.txt');
+      let cancelPolicyCalls = 0;
+      ses.setDownloadPolicyHandler(async () => {
+        cancelPolicyCalls += 1;
+        return { action: 'cancel', reason: 'explicit-savepath-blocked' };
+      });
+      const explicitCancelledItem = await win.webContents.download({
+        url: `${baseUrl}/ok.txt`,
+        savePath: cancelSavePath
+      });
+      const explicitCancelState = await new Promise<string>((resolve) => {
+        if (explicitCancelledItem.getState() !== 'progressing') resolve(explicitCancelledItem.getState());
+        else explicitCancelledItem.once('done', (_e, state) => resolve(state));
+      });
+      expect(cancelPolicyCalls).toBe(1);
+      expect(explicitCancelState).toBe('cancelled');
+      expect(fs.existsSync(cancelSavePath)).toBe(false);
     } finally {
       ses.setDownloadPolicyHandler(null);
       await new Promise<void>((resolve) => server.close(() => resolve()));
