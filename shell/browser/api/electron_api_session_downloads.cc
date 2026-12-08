@@ -8,8 +8,12 @@
 #include <memory>
 #include <vector>
 
+#include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
+#include "base/scoped_observation.h"
 #include "base/supports_user_data.h"
+#include "base/task/sequenced_task_runner.h"
 #include "components/download/public/common/download_item.h"
 #include "content/public/browser/download_manager.h"
 #include "gin/object_template_builder.h"
@@ -34,12 +38,19 @@ class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
  public:
   DownloadMaxBytesEnforcer(download::DownloadItem* item, int64_t max_bytes)
       : item_(item), max_bytes_(max_bytes) {
-    item_->AddObserver(this);
+    observation_.Observe(item);
   }
 
-  ~DownloadMaxBytesEnforcer() override {
-    if (item_)
-      item_->RemoveObserver(this);
+  ~DownloadMaxBytesEnforcer() override = default;
+
+  void EnsureObserving(download::DownloadItem* item) {
+    if (!item || item->GetState() == download::DownloadItem::COMPLETE ||
+        item->GetState() == download::DownloadItem::CANCELLED) {
+      return;
+    }
+    item_ = item;
+    if (!observation_.IsObservingSource(item))
+      observation_.Observe(item);
   }
 
   void ClampMaxBytes(int64_t max_bytes) {
@@ -47,36 +58,66 @@ class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
       max_bytes_ = max_bytes;
   }
 
-  void CheckLimit() {
+  void CheckLimit(bool in_observer = false) {
     if (cancelling_ || !item_ || max_bytes_ <= 0)
       return;
     if (item_->GetReceivedBytes() > max_bytes_ ||
         (item_->GetTotalBytes() > 0 && item_->GetTotalBytes() > max_bytes_)) {
       cancelling_ = true;
+      if (in_observer) {
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(&DownloadMaxBytesEnforcer::CancelNow,
+                                      weak_factory_.GetWeakPtr()));
+        return;
+      }
       item_->Cancel(/*user_cancel=*/false);
     }
   }
 
  private:
+  void CancelNow() {
+    if (!item_)
+      return;
+    const auto state = item_->GetState();
+    if (state == download::DownloadItem::COMPLETE ||
+        state == download::DownloadItem::CANCELLED) {
+      return;
+    }
+    item_->Cancel(/*user_cancel=*/false);
+  }
+
   void OnDownloadUpdated(download::DownloadItem* item) override {
-    if (item->GetState() != download::DownloadItem::IN_PROGRESS) {
+    const auto state = item->GetState();
+    if (state == download::DownloadItem::COMPLETE ||
+        state == download::DownloadItem::CANCELLED) {
       // Detach rather than calling RemoveUserData synchronously inside
       // OnDownloadUpdated to avoid re-entrant `delete this`.
-      item->RemoveObserver(this);
+      weak_factory_.InvalidateWeakPtrs();
+      observation_.Reset();
       item_ = nullptr;
       return;
     }
-    CheckLimit();
+    if (state == download::DownloadItem::INTERRUPTED) {
+      cancelling_ = false;
+      weak_factory_.InvalidateWeakPtrs();
+      return;
+    }
+    CheckLimit(/*in_observer=*/true);
   }
 
   void OnDownloadDestroyed(download::DownloadItem* item) override {
-    item->RemoveObserver(this);
+    weak_factory_.InvalidateWeakPtrs();
+    observation_.Reset();
     item_ = nullptr;
   }
 
   raw_ptr<download::DownloadItem> item_;
+  base::ScopedObservation<download::DownloadItem,
+                          download::DownloadItem::Observer>
+      observation_{this};
   int64_t max_bytes_;
   bool cancelling_ = false;
+  base::WeakPtrFactory<DownloadMaxBytesEnforcer> weak_factory_{this};
 };
 
 }  // namespace
@@ -87,6 +128,7 @@ void AttachDownloadMaxBytesLimit(download::DownloadItem* item,
     return;
   if (auto* existing = static_cast<DownloadMaxBytesEnforcer*>(
           item->GetUserData(kDownloadMaxBytesKey))) {
+    existing->EnsureObserving(item);
     existing->ClampMaxBytes(max_bytes);
     existing->CheckLimit();
     return;

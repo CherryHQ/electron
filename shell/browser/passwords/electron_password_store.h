@@ -79,6 +79,8 @@ struct PasswordImportResult {
   int skipped = 0;
 };
 
+enum class RemoveResult { kRemoved, kNotFound, kError };
+
 // Per-BrowserContext credential service backed by Chromium's PasswordStore,
 // PasswordStoreBuiltInBackend, LoginDatabase, and OSCryptAsync.
 class ElectronPasswordStore final
@@ -136,7 +138,8 @@ class ElectronPasswordStore final
   void MarkNeverForOrigin(const std::string& origin,
                           base::OnceCallback<void(bool)> callback);
 
-  void Remove(const std::string& id, base::OnceCallback<void(bool)> callback);
+  void Remove(const std::string& id,
+              base::OnceCallback<void(RemoveResult)> callback);
 
   void ImportEntries(std::vector<PasswordImportEntry> entries,
                      base::OnceCallback<void(PasswordImportResult)> callback);

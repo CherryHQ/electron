@@ -61,6 +61,39 @@ base::FilePath MakeIntermediateDownloadPath(const base::FilePath& save_path) {
   return save_path.AddExtensionASCII(".crdownload");
 }
 
+void CompleteDownloadTarget(
+    download::DownloadItem* item,
+    const base::FilePath& target_path,
+    bool use_intermediate_path,
+    bool update_api_save_path,
+    download::DownloadItem::TargetDisposition disposition,
+    download::DownloadTargetCallback callback) {
+  if (update_api_save_path) {
+    if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
+      api_download->SetSavePath(target_path);
+  }
+  download::DownloadTargetInfo target_info;
+  target_info.target_path = target_path;
+  target_info.intermediate_path =
+      use_intermediate_path ? MakeIntermediateDownloadPath(target_path)
+                            : target_path;
+  target_info.target_disposition = disposition;
+  target_info.insecure_download_status = item->GetInsecureDownloadStatus();
+  std::move(callback).Run(std::move(target_info));
+}
+
+void CancelDownloadTarget(download::DownloadItem* item,
+                          bool cancel_item,
+                          download::DownloadTargetCallback callback) {
+  if (cancel_item && item)
+    item->Cancel(/*user_cancel=*/false);
+  download::DownloadTargetInfo canceled;
+  canceled.interrupt_reason = download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+  if (item)
+    canceled.insecure_download_status = item->GetInsecureDownloadStatus();
+  std::move(callback).Run(std::move(canceled));
+}
+
 // Generate default file path to save the download.
 base::FilePath CreateDownloadPath(const GURL& url,
                                   const std::string& content_disposition,
@@ -285,6 +318,7 @@ bool ElectronDownloadManagerDelegate::MaybeInvokeDownloadPolicyHandler(
 void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
     const std::string& download_guid,
     download::DownloadTargetCallback callback,
+    bool prompt,
     const base::FilePath& default_path) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
   ScopedAllowBlockingForElectron allow_blocking;
@@ -306,16 +340,21 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
 
   // Show save dialog if save path was not set already on item
   if (path.empty()) {
-    ShowSaveDialogForDownload(download_guid, default_path, std::move(callback));
+    if (prompt || default_path.empty()) {
+      ShowSaveDialogForDownload(download_guid, default_path,
+                                std::move(callback));
+    } else {
+      CompleteDownloadTarget(
+          item, default_path, /*use_intermediate_path=*/true,
+          /*update_api_save_path=*/true,
+          download::DownloadItem::TARGET_DISPOSITION_OVERWRITE,
+          std::move(callback));
+    }
   } else {
-    download::DownloadTargetInfo target_info;
-    target_info.target_path = path;
-    target_info.intermediate_path = std::move(path);
-    target_info.target_disposition =
-        download::DownloadItem::TARGET_DISPOSITION_PROMPT;
-    target_info.insecure_download_status = item->GetInsecureDownloadStatus();
-
-    std::move(callback).Run(std::move(target_info));
+    CompleteDownloadTarget(item, path, /*use_intermediate_path=*/false,
+                           /*update_api_save_path=*/false,
+                           download::DownloadItem::TARGET_DISPOSITION_PROMPT,
+                           std::move(callback));
   }
 }
 
@@ -384,10 +423,8 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
                    ? download_manager_->GetDownloadByGuid(download_guid)
                    : nullptr;
   if (!item) {
-    download::DownloadTargetInfo canceled;
-    canceled.interrupt_reason =
-        download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
-    std::move(download_callback).Run(std::move(canceled));
+    CancelDownloadTarget(nullptr, /*cancel_item=*/false,
+                         std::move(download_callback));
     return;
   }
 
@@ -406,20 +443,13 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
   if (decision && decision->action == "allow") {
     if (decision->save_path) {
       if (IsSafeDownloadSavePath(*decision->save_path)) {
-        base::FilePath save_path = *decision->save_path;
-        if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
-          api_download->SetSavePath(save_path);
         if (decision->max_bytes && *decision->max_bytes > 0)
           api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
-
-        download::DownloadTargetInfo target_info;
-        target_info.target_path = save_path;
-        target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
-        target_info.target_disposition =
-            download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
-        target_info.insecure_download_status =
-            item->GetInsecureDownloadStatus();
-        std::move(download_callback).Run(std::move(target_info));
+        CompleteDownloadTarget(
+            item, *decision->save_path, /*use_intermediate_path=*/true,
+            /*update_api_save_path=*/true,
+            download::DownloadItem::TARGET_DISPOSITION_OVERWRITE,
+            std::move(download_callback));
         return;
       }
     } else if (!explicit_target.save_path.empty() &&
@@ -432,25 +462,26 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
                                   std::move(download_callback));
         return;
       }
-      base::FilePath save_path = explicit_target.save_path;
-      if (explicit_target.use_overwrite_intermediate) {
-        if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
-          api_download->SetSavePath(save_path);
-      }
-      download::DownloadTargetInfo target_info;
-      target_info.target_path = save_path;
-      target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
-      target_info.target_disposition = explicit_target.target_disposition;
-      target_info.insecure_download_status = item->GetInsecureDownloadStatus();
-      std::move(download_callback).Run(std::move(target_info));
+      CompleteDownloadTarget(item, explicit_target.save_path,
+                             /*use_intermediate_path=*/true,
+                             explicit_target.use_overwrite_intermediate,
+                             explicit_target.target_disposition,
+                             std::move(download_callback));
+      return;
+    } else if (explicit_target.save_path.empty() && !default_path.empty()) {
+      if (decision->max_bytes && *decision->max_bytes > 0)
+        api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
+      CompleteDownloadTarget(
+          item, default_path, /*use_intermediate_path=*/true,
+          /*update_api_save_path=*/true,
+          download::DownloadItem::TARGET_DISPOSITION_OVERWRITE,
+          std::move(download_callback));
       return;
     }
   }
 
-  item->Cancel(/*user_cancel=*/false);
-  download::DownloadTargetInfo canceled;
-  canceled.interrupt_reason = download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
-  std::move(download_callback).Run(std::move(canceled));
+  CancelDownloadTarget(item, /*cancel_item=*/true,
+                       std::move(download_callback));
 }
 
 void ElectronDownloadManagerDelegate::OnDownloadSaveDialogDone(
@@ -517,11 +548,8 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
 
   if (pending && !pending->save_path.empty()) {
     if (!IsSafeDownloadSavePath(pending->save_path)) {
-      download->Cancel(/*user_cancel=*/false);
-      download::DownloadTargetInfo canceled;
-      canceled.interrupt_reason =
-          download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
-      std::move(*callback).Run(std::move(canceled));
+      CancelDownloadTarget(download, /*cancel_item=*/true,
+                           std::move(*callback));
       return true;
     }
     ExplicitTargetCandidate explicit_target;
@@ -539,17 +567,11 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
                                 std::move(*callback));
       return true;
     }
-    if (auto* api_download = api::DownloadItem::FromDownloadItem(download))
-      api_download->SetSavePath(pending->save_path);
-    download::DownloadTargetInfo target_info;
-    target_info.target_path = pending->save_path;
-    target_info.intermediate_path =
-        MakeIntermediateDownloadPath(pending->save_path);
-    target_info.target_disposition =
-        download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
-    target_info.insecure_download_status =
-        download->GetInsecureDownloadStatus();
-    std::move(*callback).Run(std::move(target_info));
+    CompleteDownloadTarget(download, pending->save_path,
+                           /*use_intermediate_path=*/true,
+                           /*update_api_save_path=*/true,
+                           download::DownloadItem::TARGET_DISPOSITION_OVERWRITE,
+                           std::move(*callback));
     return true;
   }
 
@@ -561,10 +583,11 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
             callback)) {
       return true;
     }
-    download::DownloadTargetInfo target_info;
-    target_info.target_path = download->GetForcedFilePath();
-    target_info.intermediate_path = download->GetForcedFilePath();
-    std::move(*callback).Run(std::move(target_info));
+    CompleteDownloadTarget(download, download->GetForcedFilePath(),
+                           /*use_intermediate_path=*/false,
+                           /*update_api_save_path=*/false,
+                           download::DownloadItem::TARGET_DISPOSITION_OVERWRITE,
+                           std::move(*callback));
     return true;
   }
 
@@ -578,10 +601,10 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
             download, save_path, std::move(explicit_target), callback)) {
       return true;
     }
-    download::DownloadTargetInfo target_info;
-    target_info.target_path = save_path;
-    target_info.intermediate_path = std::move(save_path);
-    std::move(*callback).Run(std::move(target_info));
+    CompleteDownloadTarget(download, save_path, /*use_intermediate_path=*/false,
+                           /*update_api_save_path=*/false,
+                           download::DownloadItem::TARGET_DISPOSITION_OVERWRITE,
+                           std::move(*callback));
     return true;
   }
 
@@ -590,6 +613,7 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
   base::FilePath default_download_path =
       browser_context->prefs()->GetFilePath(prefs::kDownloadDefaultDirectory);
 
+  const bool prompt = pending ? pending->prompt : true;
   base::ThreadPool::PostTaskAndReplyWithResult(
       FROM_HERE,
       {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
@@ -600,7 +624,7 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
                      last_saved_directory_, default_download_path),
       base::BindOnce(&ElectronDownloadManagerDelegate::OnDownloadPathGenerated,
                      weak_ptr_factory_.GetWeakPtr(), download->GetGuid(),
-                     std::move(*callback)));
+                     std::move(*callback), prompt));
   return true;
 }
 

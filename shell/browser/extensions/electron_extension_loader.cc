@@ -28,6 +28,7 @@
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "base/values.h"
+#include "base/version.h"
 #include "components/crx_file/crx_verifier.h"
 #include "components/crx_file/id_util.h"
 #include "components/sync/model/string_ordinal.h"
@@ -170,8 +171,17 @@ bool IsCrxDowngrade(content::BrowserContext* browser_context,
   auto* registry = ExtensionRegistry::Get(browser_context);
   const Extension* old_extension =
       registry ? registry->GetInstalledExtension(extension->id()) : nullptr;
-  return old_extension &&
-         extension->version().CompareTo(old_extension->version()) < 0;
+  if (old_extension)
+    return extension->version().CompareTo(old_extension->version()) < 0;
+
+  if (auto* prefs = ExtensionPrefs::Get(browser_context)) {
+    if (prefs->GetInstalledExtensionInfo(extension->id()).has_value()) {
+      base::Version persisted_version(prefs->GetVersionString(extension->id()));
+      return persisted_version.IsValid() &&
+             extension->version().CompareTo(persisted_version) < 0;
+    }
+  }
+  return false;
 }
 
 }  // namespace
@@ -512,13 +522,23 @@ void ElectronExtensionLoader::AddLoadedExtension(
 
   if (extension) {
     ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(browser_context_);
+    base::FilePath old_crx_path;
 
     if (extension->location() == mojom::ManifestLocation::kInternal) {
       auto* registry = ExtensionRegistry::Get(browser_context_);
       const Extension* old_extension =
           registry ? registry->GetInstalledExtension(extension->id()) : nullptr;
-      base::flat_set<int> disable_reasons;
+      auto installed_info =
+          extension_prefs->GetInstalledExtensionInfo(extension->id());
+      const bool has_existing =
+          old_extension != nullptr || installed_info.has_value();
       if (old_extension) {
+        old_crx_path = old_extension->path();
+      } else if (installed_info) {
+        old_crx_path = installed_info->extension_path;
+      }
+      base::flat_set<int> disable_reasons;
+      if (has_existing) {
         for (const auto reason :
              extension_prefs->GetDisableReasons(extension->id())) {
           disable_reasons.insert(static_cast<int>(reason));
@@ -559,6 +579,26 @@ void ElectronExtensionLoader::AddLoadedExtension(
       const int64_t now_usec =
           base::Time::Now().since_origin().InMicroseconds();
       preference->SetString("install_time", base::NumberToString(now_usec));
+    }
+
+    if (!old_crx_path.empty() && old_crx_path != extension->path()) {
+      base::FilePath crx_root = browser_context_->GetPath()
+                                    .AppendASCII(kInstallDirectoryName)
+                                    .AppendASCII("crx");
+      if (crx_root.IsParent(old_crx_path)) {
+        GetExtensionFileTaskRunner()->PostTaskAndReply(
+            FROM_HERE,
+            base::BindOnce(&DeleteCrxDirectoryAndPruneParent, old_crx_path,
+                           crx_root),
+            base::BindOnce(
+                [](base::OnceCallback<void(const Extension*,
+                                           const std::string&)> done,
+                   scoped_refptr<const Extension> ext, std::string warnings) {
+                  std::move(done).Run(ext.get(), warnings);
+                },
+                std::move(cb), extension, error_or_warnings));
+        return;
+      }
     }
   }
 

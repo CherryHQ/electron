@@ -417,7 +417,7 @@ void ElectronPasswordManagerClient::ShowPasswordSuggestionsForField(
 
   auto* store = ElectronPasswordStore::FromBrowserContextIfExists(
       web_contents()->GetBrowserContext());
-  if (!store || !store->IsEnabled() || store->IsOriginBlocked(origin))
+  if (!store || !store->IsEnabled())
     return;
 
   content::WeakDocumentPtr weak_doc = rfh->GetWeakDocumentPtr();

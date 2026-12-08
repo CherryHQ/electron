@@ -41,23 +41,36 @@ namespace {
 
 class ResolveAfterDBTask final : public history::HistoryDBTask {
  public:
-  explicit ResolveAfterDBTask(base::OnceClosure done_cb)
+  explicit ResolveAfterDBTask(base::OnceCallback<void(bool ok)> done_cb)
       : done_cb_(std::move(done_cb)) {}
-  ~ResolveAfterDBTask() override = default;
+  ~ResolveAfterDBTask() override {
+    if (done_cb_)
+      std::move(done_cb_).Run(false);
+  }
 
   bool RunOnDBThread(history::HistoryBackend* /*backend*/,
                      history::HistoryDatabase* /*db*/) override {
+    ran_on_db_ = true;
     return true;
   }
 
   void DoneRunOnMainThread() override {
     if (done_cb_)
-      std::move(done_cb_).Run();
+      std::move(done_cb_).Run(ran_on_db_);
   }
 
  private:
-  base::OnceClosure done_cb_;
+  base::OnceCallback<void(bool ok)> done_cb_;
+  bool ran_on_db_ = false;
 };
+
+void ResolveOrRejectAfterDBTask(gin_helper::Promise<void> promise, bool ok) {
+  if (ok) {
+    promise.Resolve();
+  } else {
+    promise.RejectWithErrorMessage("History database unavailable");
+  }
+}
 
 browser_apis::HistoryItemInfo ToHistoryItemInfo(const history::URLRow& row) {
   browser_apis::HistoryItemInfo item;
@@ -271,9 +284,8 @@ v8::Local<v8::Promise> SessionHistory::Autocomplete(v8::Isolate* isolate,
             std::vector<ScoredRow> scored;
             scored.reserve(results.size());
             for (const auto& row : results) {
-              scored.push_back(
-                  {ComputeFrecencyScore(row, now, query_text),
-                   ToHistoryItemInfo(row)});
+              scored.push_back({ComputeFrecencyScore(row, now, query_text),
+                                ToHistoryItemInfo(row)});
             }
             std::sort(scored.begin(), scored.end(),
                       [](const ScoredRow& a, const ScoredRow& b) {
@@ -378,8 +390,7 @@ v8::Local<v8::Promise> SessionHistory::AddUrl(v8::Isolate* isolate,
   history_service->ScheduleDBTask(
       FROM_HERE,
       std::make_unique<ResolveAfterDBTask>(base::BindPostTaskToCurrentDefault(
-          base::BindOnce(&gin_helper::Promise<void>::ResolvePromise,
-                         std::move(promise)))),
+          base::BindOnce(&ResolveOrRejectAfterDBTask, std::move(promise)))),
       &task_tracker_);
   return handle;
 }
@@ -399,8 +410,7 @@ v8::Local<v8::Promise> SessionHistory::DeleteUrl(v8::Isolate* isolate,
   history_service->ScheduleDBTask(
       FROM_HERE,
       std::make_unique<ResolveAfterDBTask>(base::BindPostTaskToCurrentDefault(
-          base::BindOnce(&gin_helper::Promise<void>::ResolvePromise,
-                         std::move(promise)))),
+          base::BindOnce(&ResolveOrRejectAfterDBTask, std::move(promise)))),
       &task_tracker_);
   return handle;
 }

@@ -189,24 +189,23 @@ v8::Local<v8::Promise> SessionPasswords::GetSecret(v8::Isolate* isolate,
     return handle;
   }
 
-  store->GetSecret(
-      id,
-      base::BindOnce(
-          [](gin_helper::Promise<v8::Local<v8::Value>> p,
-             std::optional<passwords::CredentialSecret> secret) {
-            v8::Isolate* iso = p.isolate();
-            v8::HandleScope scope(iso);
-            v8::Local<v8::Context> ctx = p.GetContext();
-            if (ctx.IsEmpty())
-              return;
-            v8::Context::Scope ctx_scope(ctx);
-            if (!secret) {
-              p.Resolve(v8::Null(iso).As<v8::Value>());
-            } else {
-              p.Resolve(gin::ConvertToV8(iso, *secret));
-            }
-          },
-          std::move(promise)));
+  store->GetSecret(id,
+                   base::BindOnce(
+                       [](gin_helper::Promise<v8::Local<v8::Value>> p,
+                          std::optional<passwords::CredentialSecret> secret) {
+                         v8::Isolate* iso = p.isolate();
+                         v8::HandleScope scope(iso);
+                         v8::Local<v8::Context> ctx = p.GetContext();
+                         if (ctx.IsEmpty())
+                           return;
+                         v8::Context::Scope ctx_scope(ctx);
+                         if (!secret) {
+                           p.Resolve(v8::Null(iso).As<v8::Value>());
+                         } else {
+                           p.Resolve(gin::ConvertToV8(iso, *secret));
+                         }
+                       },
+                       std::move(promise)));
   return handle;
 }
 
@@ -237,19 +236,19 @@ v8::Local<v8::Promise> SessionPasswords::Save(v8::Isolate* isolate,
     return handle;
   }
 
-  store->Save(
-      origin, username, password, display_name,
-      base::BindOnce(
-          [](gin_helper::Promise<passwords::CredentialSummary> p,
-             std::optional<passwords::CredentialSummary> saved,
-             std::string error) {
-            if (!saved) {
-              p.RejectWithErrorMessage(error.empty() ? "Failed to save" : error);
-              return;
-            }
-            p.Resolve(std::move(*saved));
-          },
-          std::move(promise)));
+  store->Save(origin, username, password, display_name,
+              base::BindOnce(
+                  [](gin_helper::Promise<passwords::CredentialSummary> p,
+                     std::optional<passwords::CredentialSummary> saved,
+                     std::string error) {
+                    if (!saved) {
+                      p.RejectWithErrorMessage(error.empty() ? "Failed to save"
+                                                             : error);
+                      return;
+                    }
+                    p.Resolve(std::move(*saved));
+                  },
+                  std::move(promise)));
   return handle;
 }
 
@@ -264,9 +263,16 @@ v8::Local<v8::Promise> SessionPasswords::Remove(v8::Isolate* isolate,
     return handle;
   }
 
-  store->Remove(id, base::BindOnce(
-                        [](gin_helper::Promise<void> p, bool) { p.Resolve(); },
-                        std::move(promise)));
+  store->Remove(
+      id, base::BindOnce(
+              [](gin_helper::Promise<void> p, passwords::RemoveResult result) {
+                if (result == passwords::RemoveResult::kError) {
+                  p.RejectWithErrorMessage("Failed to remove saved password");
+                  return;
+                }
+                p.Resolve();
+              },
+              std::move(promise)));
   return handle;
 }
 
