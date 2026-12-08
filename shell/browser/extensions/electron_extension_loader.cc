@@ -4,8 +4,6 @@
 
 #include "shell/browser/extensions/electron_extension_loader.h"
 
-#include <atomic>
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -14,6 +12,7 @@
 #include "base/auto_reset.h"
 #include "base/base64.h"
 #include "base/command_line.h"
+#include "base/containers/flat_set.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -24,7 +23,6 @@
 #include "base/notimplemented.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
-#include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
@@ -32,15 +30,13 @@
 #include "base/values.h"
 #include "components/crx_file/crx_verifier.h"
 #include "components/crx_file/id_util.h"
-#include "components/services/unzip/content/unzip_service.h"
-#include "components/services/unzip/public/cpp/unzip.h"
-#include "components/services/unzip/public/mojom/unzipper.mojom.h"
 #include "components/sync/model/string_ordinal.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/service_worker_context.h"
 #include "content/public/browser/storage_partition.h"
+#include "extensions/browser/crx_file_info.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/extension_file_task_runner.h"
 #include "extensions/browser/extension_pref_names.h"
@@ -126,80 +122,9 @@ std::pair<scoped_refptr<const Extension>, std::string> LoadUnpacked(
   return std::make_pair(extension, warnings);
 }
 
-constexpr int64_t kMaxCrxFileSizeBytes = 128 * 1024 * 1024;
-constexpr uint64_t kMaxCrxExtractedBytes = 256ull * 1024 * 1024;
-constexpr size_t kMaxCrxArchiveEntries = 4096;
-
-struct CrxSnapshotVerifyResult {
-  std::string crx_id;
-  std::string public_key;
-  base::FilePath staging_dir;
-  base::FilePath snapshot_path;
-  base::FilePath unpacked_dir;
-  std::string error;
-};
-
 void DeleteDirQuietly(const base::FilePath& dir) {
   if (!dir.empty())
     base::DeletePathRecursively(dir);
-}
-
-CrxSnapshotVerifyResult CopyAndVerifyCrxSnapshot(
-    const base::FilePath& crx_path,
-    const base::FilePath& extensions_root) {
-  CrxSnapshotVerifyResult out;
-  if (crx_path.empty() || !base::PathExists(crx_path) ||
-      base::DirectoryExists(crx_path) || base::IsLink(crx_path)) {
-    out.error = "Invalid or missing CRX file";
-    return out;
-  }
-
-  std::optional<int64_t> file_size = base::GetFileSize(crx_path);
-  if (!file_size || *file_size <= 0 || *file_size > kMaxCrxFileSizeBytes) {
-    out.error = "CRX archive exceeds maximum allowed size";
-    return out;
-  }
-
-  base::FilePath crx_root = extensions_root.AppendASCII("crx");
-  base::FilePath staging_dir = crx_root.AppendASCII(
-      ".staging_" + base::Uuid::GenerateRandomV4().AsLowercaseString());
-  if (!base::CreateDirectory(staging_dir)) {
-    out.error = "Failed to create CRX staging directory";
-    return out;
-  }
-
-  base::FilePath snapshot_path = staging_dir.AppendASCII("package.crx");
-  if (!base::CopyFile(crx_path, snapshot_path)) {
-    DeleteDirQuietly(staging_dir);
-    out.error = "Failed to copy CRX archive to private snapshot";
-    return out;
-  }
-
-  std::string public_key;
-  std::string crx_id;
-  const crx_file::VerifierResult verify_result =
-      crx_file::Verify(snapshot_path, crx_file::VerifierFormat::CRX3, {}, {},
-                       &public_key, &crx_id, nullptr);
-  if (verify_result != crx_file::VerifierResult::OK_FULL || crx_id.empty() ||
-      public_key.empty() || !crx_file::id_util::IdIsValid(crx_id)) {
-    DeleteDirQuietly(staging_dir);
-    out.error = "CRX3 cryptographic signature verification failed";
-    return out;
-  }
-
-  base::FilePath unpacked_dir = staging_dir.AppendASCII("unpacked");
-  if (!base::CreateDirectory(unpacked_dir)) {
-    DeleteDirQuietly(staging_dir);
-    out.error = "Failed to create CRX unpack directory";
-    return out;
-  }
-
-  out.crx_id = std::move(crx_id);
-  out.public_key = std::move(public_key);
-  out.staging_dir = std::move(staging_dir);
-  out.snapshot_path = std::move(snapshot_path);
-  out.unpacked_dir = std::move(unpacked_dir);
-  return out;
 }
 
 bool ContainsSymlink(const base::FilePath& root_dir) {
@@ -238,6 +163,17 @@ void DeleteCrxDirectoryAndPruneParent(const base::FilePath& extension_dir,
   }
 }
 
+bool IsCrxDowngrade(content::BrowserContext* browser_context,
+                    const Extension* extension) {
+  if (!extension || extension->location() != mojom::ManifestLocation::kInternal)
+    return false;
+  auto* registry = ExtensionRegistry::Get(browser_context);
+  const Extension* old_extension =
+      registry ? registry->GetInstalledExtension(extension->id()) : nullptr;
+  return old_extension &&
+         extension->version().CompareTo(old_extension->version()) < 0;
+}
+
 }  // namespace
 
 class ElectronExtensionLoader::CrxUnpackerClient
@@ -246,15 +182,12 @@ class ElectronExtensionLoader::CrxUnpackerClient
   CrxUnpackerClient(
       base::WeakPtr<ElectronExtensionLoader> weak_loader,
       const base::FilePath& extensions_root,
-      const base::FilePath& staging_dir,
       base::OnceCallback<void(const Extension*, const std::string&)> callback)
       : weak_loader_(std::move(weak_loader)),
         extensions_root_(extensions_root),
-        staging_dir_(staging_dir),
         callback_(std::move(callback)) {}
 
-  void ReportPrecheckError(std::string error) {
-    DeleteDirQuietly(staging_dir_);
+  void ReportInvalidFile(std::string error) {
     PostResultToUI(nullptr, std::move(error), {}, base::FilePath());
   }
 
@@ -267,8 +200,6 @@ class ElectronExtensionLoader::CrxUnpackerClient
                        base::DictValue ruleset_install_prefs) override {
     base::ScopedClosureRunner cleanup_temp_dir(
         base::BindOnce(&DeleteDirQuietly, temp_dir));
-    base::ScopedClosureRunner cleanup_staging_dir(
-        base::BindOnce(&DeleteDirQuietly, staging_dir_));
 
     if (!extension || !crx_file::id_util::IdIsValid(extension->id())) {
       PostResultToUI(nullptr, "Invalid CRX extension metadata", {},
@@ -324,7 +255,6 @@ class ElectronExtensionLoader::CrxUnpackerClient
   }
 
   void OnUnpackFailure(const CrxInstallError& error) override {
-    DeleteDirQuietly(staging_dir_);
     std::string message = base::UTF16ToUTF8(error.message());
     if (message.empty())
       message = "CRX installation failed";
@@ -375,7 +305,6 @@ class ElectronExtensionLoader::CrxUnpackerClient
 
   base::WeakPtr<ElectronExtensionLoader> weak_loader_;
   base::FilePath extensions_root_;
-  base::FilePath staging_dir_;
   base::OnceCallback<void(const Extension*, const std::string&)> callback_;
 };
 
@@ -447,243 +376,26 @@ void ElectronExtensionLoader::InstallCrx(
     const base::FilePath& extensions_root,
     base::OnceCallback<void(const Extension*, const std::string&)> cb) {
   ++inflight_loads_;
-  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
+  auto client = base::MakeRefCounted<CrxUnpackerClient>(
+      weak_factory_.GetWeakPtr(), extensions_root, std::move(cb));
+  auto unpacker = base::MakeRefCounted<SandboxedUnpacker>(
+      mojom::ManifestLocation::kInternal, Extension::NO_FLAGS, extensions_root,
+      GetExtensionFileTaskRunner(), client.get());
+  GetExtensionFileTaskRunner()->PostTask(
       FROM_HERE,
-      base::BindOnce(&CopyAndVerifyCrxSnapshot, crx_path, extensions_root),
       base::BindOnce(
-          [](base::WeakPtr<ElectronExtensionLoader> weak_self,
-             const base::FilePath& extensions_root,
-             base::OnceCallback<void(const Extension*, const std::string&)> cb,
-             CrxSnapshotVerifyResult verified) {
-            if (!weak_self) {
-              if (!verified.staging_dir.empty()) {
-                GetExtensionFileTaskRunner()->PostTask(
-                    FROM_HERE,
-                    base::BindOnce(&DeleteDirQuietly, verified.staging_dir));
-              }
-              std::move(cb).Run(nullptr, "Extension loader shut down");
+          [](const base::FilePath& crx_path,
+             scoped_refptr<CrxUnpackerClient> client,
+             scoped_refptr<SandboxedUnpacker> unpacker) {
+            if (crx_path.empty() || !base::PathExists(crx_path) ||
+                base::DirectoryExists(crx_path) || base::IsLink(crx_path)) {
+              client->ReportInvalidFile("Invalid or missing CRX file");
               return;
             }
-            if (!verified.error.empty() || verified.crx_id.empty() ||
-                verified.public_key.empty() || verified.staging_dir.empty()) {
-              weak_self->FinishExtensionLoad(
-                  std::move(cb),
-                  std::make_pair(nullptr, verified.error.empty()
-                                              ? "CRX verification failed"
-                                              : verified.error));
-              return;
-            }
-
-            // Validate extracted size limits on the private snapshot before
-            // bounded extraction, then hand the unpacked tree to
-            // SandboxedUnpacker::StartWithDirectory for sanitization and DNR
-            // ruleset indexing.
-            const base::FilePath snapshot_path_for_info =
-                verified.snapshot_path;
-            auto info_cb = base::BindPostTask(
-                content::GetUIThreadTaskRunner({}),
-                base::BindOnce(
-                    [](base::WeakPtr<ElectronExtensionLoader> weak_loader,
-                       const base::FilePath& extensions_root,
-                       base::OnceCallback<void(const Extension*,
-                                               const std::string&)> cb,
-                       CrxSnapshotVerifyResult snapshot,
-                       unzip::mojom::InfoPtr info) {
-                      bool size_ok = info && info->size_is_valid &&
-                                     !info->is_encrypted &&
-                                     info->size <= kMaxCrxExtractedBytes;
-                      if (!weak_loader || !size_ok) {
-                        GetExtensionFileTaskRunner()->PostTask(
-                            FROM_HERE, base::BindOnce(&DeleteDirQuietly,
-                                                      snapshot.staging_dir));
-                        if (!weak_loader) {
-                          std::move(cb).Run(nullptr,
-                                            "Extension loader shut down");
-                          return;
-                        }
-                        weak_loader->FinishExtensionLoad(
-                            std::move(cb),
-                            std::make_pair(nullptr,
-                                           "CRX archive exceeds extracted size "
-                                           "limits or is encrypted"));
-                        return;
-                      }
-
-                      auto entry_count =
-                          std::make_shared<std::atomic<size_t>>(0);
-                      auto extracted_bytes =
-                          std::make_shared<std::atomic<uint64_t>>(0);
-                      auto overflowed =
-                          std::make_shared<std::atomic<bool>>(false);
-                      auto cancel_holder =
-                          std::make_shared<base::OnceClosure>();
-
-                      unzip::UnzipFilterCallback filter_cb =
-                          base::BindRepeating(
-                              [](std::shared_ptr<std::atomic<size_t>>
-                                     entry_count,
-                                 std::shared_ptr<std::atomic<bool>> overflowed,
-                                 const base::FilePath& rel_path) -> bool {
-                                if (rel_path.empty() || rel_path.IsAbsolute() ||
-                                    rel_path.ReferencesParent()) {
-                                  overflowed->store(true,
-                                                    std::memory_order_relaxed);
-                                  return false;
-                                }
-                                auto components = rel_path.GetComponents();
-                                if (!components.empty() &&
-                                    components[0] ==
-                                        base::FilePath(kMetadataFolder)
-                                            .value()) {
-                                  return false;
-                                }
-                                if (base::FilePath::CompareEqualIgnoreCase(
-                                        rel_path.FinalExtension(),
-                                        FILE_PATH_LITERAL(".exe"))) {
-                                  return false;
-                                }
-                                if (entry_count->fetch_add(
-                                        1, std::memory_order_relaxed) >=
-                                    kMaxCrxArchiveEntries) {
-                                  overflowed->store(true,
-                                                    std::memory_order_relaxed);
-                                  return false;
-                                }
-                                return true;
-                              },
-                              entry_count, overflowed);
-
-                      unzip::UnzipListenerCallback listener_cb =
-                          base::BindRepeating(
-                              [](std::shared_ptr<std::atomic<uint64_t>>
-                                     extracted_bytes,
-                                 std::shared_ptr<std::atomic<bool>> overflowed,
-                                 std::shared_ptr<base::OnceClosure>
-                                     cancel_holder,
-                                 uint64_t bytes) {
-                                if (extracted_bytes->fetch_add(
-                                        bytes, std::memory_order_relaxed) +
-                                        bytes >
-                                    kMaxCrxExtractedBytes) {
-                                  overflowed->store(true,
-                                                    std::memory_order_relaxed);
-                                  if (cancel_holder && *cancel_holder)
-                                    std::move(*cancel_holder).Run();
-                                }
-                              },
-                              extracted_bytes, overflowed, cancel_holder);
-
-                      const base::FilePath snapshot_path_copy =
-                          snapshot.snapshot_path;
-                      const base::FilePath unpacked_dir_copy =
-                          snapshot.unpacked_dir;
-
-                      auto unzip_done = base::BindPostTask(
-                          content::GetUIThreadTaskRunner({}),
-                          base::BindOnce(
-                              [](base::WeakPtr<ElectronExtensionLoader>
-                                     inner_loader,
-                                 const base::FilePath& extensions_root,
-                                 base::OnceCallback<void(
-                                     const Extension*, const std::string&)> cb,
-                                 CrxSnapshotVerifyResult snapshot,
-                                 std::shared_ptr<std::atomic<bool>> overflowed,
-                                 bool unzip_ok) {
-                                const bool did_overflow =
-                                    overflowed->load(std::memory_order_relaxed);
-                                if (!inner_loader) {
-                                  GetExtensionFileTaskRunner()->PostTask(
-                                      FROM_HERE,
-                                      base::BindOnce(&DeleteDirQuietly,
-                                                     snapshot.staging_dir));
-                                  std::move(cb).Run(
-                                      nullptr, "Extension loader shut down");
-                                  return;
-                                }
-                                if (!unzip_ok || did_overflow) {
-                                  GetExtensionFileTaskRunner()->PostTask(
-                                      FROM_HERE,
-                                      base::BindOnce(&DeleteDirQuietly,
-                                                     snapshot.staging_dir));
-                                  inner_loader->FinishExtensionLoad(
-                                      std::move(cb),
-                                      std::make_pair(
-                                          nullptr,
-                                          did_overflow
-                                              ? "CRX archive exceeded "
-                                                "extraction limits"
-                                              : "Failed to extract CRX "
-                                                "archive"));
-                                  return;
-                                }
-
-                                auto client =
-                                    base::MakeRefCounted<CrxUnpackerClient>(
-                                        inner_loader, extensions_root,
-                                        snapshot.staging_dir, std::move(cb));
-                                auto unpacker =
-                                    base::MakeRefCounted<SandboxedUnpacker>(
-                                        mojom::ManifestLocation::kInternal,
-                                        Extension::NO_FLAGS, extensions_root,
-                                        GetExtensionFileTaskRunner(),
-                                        client.get());
-                                GetExtensionFileTaskRunner()->PostTask(
-                                    FROM_HERE,
-                                    base::BindOnce(
-                                        [](CrxSnapshotVerifyResult snap,
-                                           scoped_refptr<CrxUnpackerClient>
-                                               client,
-                                           scoped_refptr<SandboxedUnpacker>
-                                               unpacker) {
-                                          base::DeleteFile(snap.snapshot_path);
-                                          if (ContainsSymlink(
-                                                  snap.unpacked_dir)) {
-                                            client->ReportPrecheckError(
-                                                "Packed CRX archives must not "
-                                                "contain symlinks");
-                                            return;
-                                          }
-                                          unpacker->StartWithDirectory(
-                                              snap.crx_id, snap.public_key,
-                                              snap.unpacked_dir);
-                                        },
-                                        std::move(snapshot), std::move(client),
-                                        std::move(unpacker)));
-                              },
-                              weak_loader, extensions_root, std::move(cb),
-                              std::move(snapshot), overflowed));
-
-                      GetExtensionFileTaskRunner()->PostTask(
-                          FROM_HERE,
-                          base::BindOnce(
-                              [](base::FilePath snapshot_path,
-                                 base::FilePath unpacked_dir,
-                                 unzip::UnzipFilterCallback filter_cb,
-                                 unzip::UnzipListenerCallback listener_cb,
-                                 unzip::UnzipCallback done_cb,
-                                 std::shared_ptr<base::OnceClosure>
-                                     cancel_holder) {
-                                *cancel_holder = unzip::Unzip(
-                                    unzip::LaunchUnzipper(), snapshot_path,
-                                    unpacked_dir,
-                                    unzip::mojom::UnzipOptions::New(),
-                                    std::move(filter_cb),
-                                    std::move(listener_cb), std::move(done_cb));
-                              },
-                              snapshot_path_copy, unpacked_dir_copy,
-                              std::move(filter_cb), std::move(listener_cb),
-                              std::move(unzip_done), cancel_holder));
-                    },
-                    weak_self, extensions_root, std::move(cb),
-                    std::move(verified)));
-
-            GetExtensionFileTaskRunner()->PostTask(
-                FROM_HERE,
-                base::BindOnce(&unzip::GetExtractedInfo,
-                               unzip::LaunchUnzipper(), snapshot_path_for_info,
-                               std::move(info_cb)));
+            unpacker->StartWithCrx(
+                CRXFileInfo(crx_path, crx_file::VerifierFormat::CRX3));
           },
-          weak_factory_.GetWeakPtr(), extensions_root, std::move(cb)));
+          crx_path, std::move(client), std::move(unpacker)));
 }
 
 bool ElectronExtensionLoader::SetExtensionEnabled(
@@ -734,7 +446,8 @@ void ElectronExtensionLoader::FinishExtensionLoadWithRulesets(
   // without its version changing. Unregister it so the worker is registered
   // again from the files being loaded now.
   auto* task_queue = ServiceWorkerTaskQueue::Get(browser_context_);
-  if (extension && BackgroundInfo::IsServiceWorkerBased(extension.get()) &&
+  if (extension && !IsCrxDowngrade(browser_context_, extension.get()) &&
+      BackgroundInfo::IsServiceWorkerBased(extension.get()) &&
       task_queue->RetrieveRegisteredServiceWorkerVersion(extension->id())
           .IsValid()) {
     task_queue->RemoveRegisteredServiceWorkerInfo(extension->id());
@@ -766,22 +479,56 @@ void ElectronExtensionLoader::AddLoadedExtension(
                                   .AppendASCII(kInstallDirectoryName)
                                   .AppendASCII("crx");
     if (crx_root.IsParent(extension->path())) {
-      GetExtensionFileTaskRunner()->PostTask(
-          FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
-                                    extension->path(), crx_root));
+      GetExtensionFileTaskRunner()->PostTaskAndReply(
+          FROM_HERE,
+          base::BindOnce(&DeleteCrxDirectoryAndPruneParent, extension->path(),
+                         crx_root),
+          base::BindOnce(std::move(cb), nullptr,
+                         "Extension was removed during load"));
+      return;
     }
     std::move(cb).Run(nullptr, "Extension was removed during load");
     return;
   }
+  if (IsCrxDowngrade(browser_context_, extension.get())) {
+    base::FilePath crx_root = browser_context_->GetPath()
+                                  .AppendASCII(kInstallDirectoryName)
+                                  .AppendASCII("crx");
+    if (crx_root.IsParent(extension->path())) {
+      GetExtensionFileTaskRunner()->PostTaskAndReply(
+          FROM_HERE,
+          base::BindOnce(&DeleteCrxDirectoryAndPruneParent, extension->path(),
+                         crx_root),
+          base::BindOnce(std::move(cb), nullptr,
+                         "Cannot downgrade an installed CRX extension to an "
+                         "older version"));
+      return;
+    }
+    std::move(cb).Run(
+        nullptr,
+        "Cannot downgrade an installed CRX extension to an older version");
+    return;
+  }
+
   if (extension) {
     ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(browser_context_);
 
     if (extension->location() == mojom::ManifestLocation::kInternal) {
-      extension_prefs->OnExtensionInstalled(
-          extension.get(), /*initial_disable_reasons=*/{},
-          syncer::StringOrdinal(), kInstallFlagNone,
-          /*install_parameter=*/std::string(),
-          std::move(ruleset_install_prefs));
+      auto* registry = ExtensionRegistry::Get(browser_context_);
+      const Extension* old_extension =
+          registry ? registry->GetInstalledExtension(extension->id()) : nullptr;
+      base::flat_set<int> disable_reasons;
+      if (old_extension) {
+        for (const auto reason :
+             extension_prefs->GetDisableReasons(extension->id())) {
+          disable_reasons.insert(static_cast<int>(reason));
+        }
+      }
+      extension_prefs->OnExtensionInstalled(extension.get(), disable_reasons,
+                                            syncer::StringOrdinal(),
+                                            kInstallFlagNone,
+                                            /*install_parameter=*/std::string(),
+                                            std::move(ruleset_install_prefs));
     }
 
     if (BackgroundInfo::IsServiceWorkerBased(extension.get())) {

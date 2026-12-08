@@ -18,6 +18,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/no_destructor.h"
+#include "base/types/expected.h"
 #include "components/keyed_service/content/browser_context_keyed_service_factory.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "electron/buildflags/buildflags.h"
@@ -25,6 +26,7 @@
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "components/password_manager/core/browser/password_store/password_store.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
@@ -141,11 +143,11 @@ class ElectronPasswordStore final
 
   void MarkUsed(const std::string& id);
 
-  void ClearAll(base::OnceClosure callback);
+  void ClearAll(base::OnceCallback<void(bool ok)> callback);
   void ClearOrigins(const std::vector<url::Origin>& origins,
-                    base::OnceClosure callback);
+                    base::OnceCallback<void(bool ok)> callback);
   void ClearExceptOrigins(const std::vector<url::Origin>& excluded_origins,
-                          base::OnceClosure callback);
+                          base::OnceCallback<void(bool ok)> callback);
 
   base::WeakPtr<ElectronPasswordStore> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
@@ -164,15 +166,18 @@ class ElectronPasswordStore final
  private:
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   class OneShotConsumer;
-  using FetchCallback =
-      base::OnceCallback<void(std::vector<password_manager::StoredCredential>)>;
+  enum class ClearStoreStatus { kReady, kNothingToClear, kError };
+  using FetchResult =
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>;
+  using FetchCallback = base::OnceCallback<void(FetchResult)>;
 
   void EnsureInitialized();
   void EnsureStoreForClearIfPresent(
-      base::OnceCallback<void(bool ready)> callback);
+      base::OnceCallback<void(ClearStoreStatus)> callback);
   void ClearByOriginFilter(std::set<std::string> origins,
                            bool invert_match,
-                           base::OnceClosure callback);
+                           base::OnceCallback<void(bool ok)> callback);
   void FetchAllLogins(FetchCallback callback);
   void OnConsumerDone(OneShotConsumer* consumer);
   void RefreshBlockedOrigins(

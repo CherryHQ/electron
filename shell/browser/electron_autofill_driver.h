@@ -57,6 +57,7 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
 
   void HideAutofillPopup();
 
+  static bool IsNewPasswordField(const autofill::FormFieldData& field);
   static bool ExtractLoginFieldsFromForm(
       const autofill::FormData& form,
       autofill::FieldRendererId trigger_field_id,

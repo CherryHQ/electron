@@ -233,6 +233,7 @@ class ElectronPasswordManagerClient final
       std::string credential_id,
       std::string username,
       std::string password,
+      bool submit,
       base::OnceCallback<void(bool, std::string)> callback);
 
   password_manager::PasswordManager password_manager_{this};
