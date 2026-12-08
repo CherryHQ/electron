@@ -25,6 +25,7 @@
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "shell/common/gin_helper/dictionary.h"
+#include "shell/common/browser_api_version.h"
 #include "shell/common/node_bindings.h"
 #include "shell/common/web_contents_utility.mojom.h"
 #include "shell/renderer/electron_api_service_impl.h"
@@ -244,6 +245,10 @@ v8::Local<v8::Value> BuildVersions(v8::Isolate* isolate) {
   }
   versions.SetReadOnly(ELECTRON_PROJECT_NAME, ELECTRON_VERSION_STRING);
   versions.SetReadOnly("chrome", CHROME_VERSION_STRING);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  versions.SetReadOnly(electron::browser_apis::kContractVersionKey,
+                       electron::browser_apis::kContractVersion);
+#endif
 #if BUILDFLAG(HAS_VENDOR_VERSION)
   versions.SetReadOnly(BUILDFLAG(VENDOR_VERSION_NAME),
                        BUILDFLAG(VENDOR_VERSION_VALUE));
