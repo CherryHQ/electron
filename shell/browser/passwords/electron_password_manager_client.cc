@@ -49,19 +49,43 @@ namespace electron::passwords {
 
 namespace {
 
-class SuggestionSessionState
-    : public base::RefCounted<SuggestionSessionState> {
+class SuggestionSessionState : public base::RefCounted<SuggestionSessionState> {
  public:
   bool resolved = false;
   content::WeakDocumentPtr weak_doc;
   content::FrameTreeNodeId ftn_id;
   std::string origin;
+  autofill::FormRendererId form_id;
+  autofill::FieldRendererId trigger_field_id;
+  autofill::FieldRendererId fallback_username_id;
+  autofill::FieldRendererId fallback_password_id;
   std::map<std::string, std::string> item_to_credential_id;
 
  private:
   friend class base::RefCounted<SuggestionSessionState>;
   ~SuggestionSessionState() = default;
 };
+
+bool PasswordFormMatchesTarget(const password_manager::PasswordForm& parsed,
+                               autofill::FormRendererId target_form_id,
+                               autofill::FieldRendererId target_field_id) {
+  if (!target_form_id.is_null() &&
+      parsed.form_data.renderer_id() == target_form_id) {
+    return true;
+  }
+  if (!target_field_id.is_null()) {
+    if (parsed.username_element_renderer_id == target_field_id ||
+        parsed.password_element_renderer_id == target_field_id ||
+        parsed.new_password_element_renderer_id == target_field_id) {
+      return true;
+    }
+    for (const auto& field : parsed.form_data.fields()) {
+      if (field.renderer_id() == target_field_id)
+        return true;
+    }
+  }
+  return false;
+}
 
 class SavePromptState : public base::RefCounted<SavePromptState> {
  public:
@@ -315,47 +339,43 @@ bool ElectronPasswordManagerClient::PromptUserToSaveOrUpdatePassword(
   prompt_dict.Set("username", username_utf8);
   prompt_dict.Set("isUpdate", is_update);
 
-  prompt_dict.SetMethod(
-      "accept",
-      base::BindRepeating(
-          [](scoped_refptr<SavePromptState> st) {
-            if (st->resolved)
-              return;
-            st->resolved = true;
-            if (st->form_manager) {
-              st->form_manager->Save();
-              st->form_manager.reset();
-            }
-          },
-          state));
+  prompt_dict.SetMethod("accept", base::BindRepeating(
+                                      [](scoped_refptr<SavePromptState> st) {
+                                        if (st->resolved)
+                                          return;
+                                        st->resolved = true;
+                                        if (st->form_manager) {
+                                          st->form_manager->Save();
+                                          st->form_manager.reset();
+                                        }
+                                      },
+                                      state));
 
   prompt_dict.SetMethod(
-      "reject",
-      base::BindRepeating(
-          [](scoped_refptr<SavePromptState> st) {
-            if (st->resolved)
-              return;
-            st->resolved = true;
-            if (st->form_manager) {
-              st->form_manager->OnNoInteraction(st->is_update);
-              st->form_manager.reset();
-            }
-          },
-          state));
+      "reject", base::BindRepeating(
+                    [](scoped_refptr<SavePromptState> st) {
+                      if (st->resolved)
+                        return;
+                      st->resolved = true;
+                      if (st->form_manager) {
+                        st->form_manager->OnNoInteraction(st->is_update);
+                        st->form_manager.reset();
+                      }
+                    },
+                    state));
 
-  prompt_dict.SetMethod(
-      "neverForSite",
-      base::BindRepeating(
-          [](scoped_refptr<SavePromptState> st) {
-            if (st->resolved)
-              return;
-            st->resolved = true;
-            if (st->form_manager) {
-              st->form_manager->OnNeverClicked();
-              st->form_manager.reset();
-            }
-          },
-          state));
+  prompt_dict.SetMethod("neverForSite",
+                        base::BindRepeating(
+                            [](scoped_refptr<SavePromptState> st) {
+                              if (st->resolved)
+                                return;
+                              st->resolved = true;
+                              if (st->form_manager) {
+                                st->form_manager->OnNeverClicked();
+                                st->form_manager.reset();
+                              }
+                            },
+                            state));
 
   api_wc->Emit("password-save-prompt", prompt_dict.GetHandle());
   return true;
@@ -381,15 +401,23 @@ void ElectronPasswordManagerClient::ShowPasswordSuggestionsForField(
   content::FrameTreeNodeId ftn_id = rfh->GetFrameTreeNodeId();
   int routing_id = rfh->GetRoutingID();
   std::string lower_query = base::ToLowerASCII(typed_value);
+  autofill::FormRendererId form_id = form.renderer_id();
+  autofill::FieldRendererId fallback_username_id;
+  autofill::FieldRendererId fallback_password_id;
+  AutofillDriver::ExtractLoginFieldsFromForm(
+      form, field_id, &fallback_username_id, &fallback_password_id);
 
   store->ListSummaries(
       origin,
       base::BindOnce(
           [](base::WeakPtr<ElectronPasswordManagerClient> self,
-             content::WeakDocumentPtr weak_doc,
-             content::FrameTreeNodeId ftn_id, int routing_id,
-             std::string origin, gfx::RectF popup_bounds, std::string kind,
-             std::string lower_query,
+             content::WeakDocumentPtr weak_doc, content::FrameTreeNodeId ftn_id,
+             int routing_id, std::string origin,
+             autofill::FormRendererId form_id,
+             autofill::FieldRendererId trigger_field_id,
+             autofill::FieldRendererId fallback_username_id,
+             autofill::FieldRendererId fallback_password_id,
+             gfx::RectF popup_bounds, std::string kind, std::string lower_query,
              std::vector<CredentialSummary> items) {
             if (!self || self->isolate_disposed_ || !self->observed_isolate_)
               return;
@@ -433,6 +461,10 @@ void ElectronPasswordManagerClient::ShowPasswordSuggestionsForField(
             state->weak_doc = weak_doc;
             state->ftn_id = ftn_id;
             state->origin = origin;
+            state->form_id = form_id;
+            state->trigger_field_id = trigger_field_id;
+            state->fallback_username_id = fallback_username_id;
+            state->fallback_password_id = fallback_password_id;
 
             const std::string request_id =
                 base::Uuid::GenerateRandomV4().AsLowercaseString();
@@ -506,17 +538,26 @@ void ElectronPasswordManagerClient::ShowPasswordSuggestionsForField(
                               [](base::WeakPtr<ElectronPasswordManagerClient> c,
                                  content::WeakDocumentPtr doc,
                                  content::FrameTreeNodeId node_id,
-                                 std::string expected_orig, std::string cid,
+                                 std::string expected_orig,
+                                 autofill::FormRendererId target_form_id,
+                                 autofill::FieldRendererId target_field_id,
+                                 autofill::FieldRendererId fb_username_id,
+                                 autofill::FieldRendererId fb_password_id,
+                                 std::string cid,
                                  std::optional<CredentialSecret> secret) {
                                 if (!c || !secret)
                                   return;
                                 c->FillCredentialIntoVerifiedFrame(
-                                    doc, node_id, expected_orig, cid,
+                                    doc, node_id, expected_orig, target_form_id,
+                                    target_field_id, fb_username_id,
+                                    fb_password_id, cid,
                                     secret->summary.username, secret->password,
                                     base::DoNothing());
                               },
                               client, st->weak_doc, st->ftn_id, st->origin,
-                              cred_id));
+                              st->form_id, st->trigger_field_id,
+                              st->fallback_username_id,
+                              st->fallback_password_id, cred_id));
                     },
                     self, state));
 
@@ -530,11 +571,16 @@ void ElectronPasswordManagerClient::ShowPasswordSuggestionsForField(
             api_wc->Emit("autofill-suggestions", payload.GetHandle());
           },
           weak_factory_.GetWeakPtr(), weak_doc, ftn_id, routing_id, origin,
+          form_id, field_id, fallback_username_id, fallback_password_id,
           bounds_in_root_coords, field_kind, std::move(lower_query)));
 }
 
 bool ElectronPasswordManagerClient::ResolveLoginFieldsForFrame(
     content::RenderFrameHost* rfh,
+    autofill::FormRendererId target_form_id,
+    autofill::FieldRendererId target_field_id,
+    autofill::FieldRendererId fallback_username_id,
+    autofill::FieldRendererId fallback_password_id,
     autofill::FieldRendererId* out_username_id,
     autofill::FieldRendererId* out_password_id) {
   auto* pm_driver =
@@ -543,28 +589,47 @@ bool ElectronPasswordManagerClient::ResolveLoginFieldsForFrame(
   if (!pm_driver)
     return false;
 
+  const bool has_target =
+      !target_form_id.is_null() || !target_field_id.is_null();
+
   if (auto* form_cache = password_manager_.GetPasswordFormCache()) {
     for (const auto& manager : form_cache->GetFormManagers()) {
       if (manager->GetDriver().get() != pm_driver)
         continue;
-      if (const password_manager::PasswordForm* parsed =
-              manager->GetParsedObservedForm()) {
-        if (!parsed->password_element_renderer_id.is_null()) {
-          *out_username_id = parsed->username_element_renderer_id;
-          *out_password_id = parsed->password_element_renderer_id;
+      const password_manager::PasswordForm* parsed =
+          manager->GetParsedObservedForm();
+      if (!parsed || parsed->password_element_renderer_id.is_null())
+        continue;
+      if (has_target && !PasswordFormMatchesTarget(*parsed, target_form_id,
+                                                   target_field_id)) {
+        continue;
+      }
+      *out_username_id = parsed->username_element_renderer_id;
+      *out_password_id = parsed->password_element_renderer_id;
+      return true;
+    }
+  }
+
+  // Fallback to the FormsSeen cache scoped to the originating form/field so
+  // multi-form frames never fill a different form.
+  if (auto* factory = AutofillDriverFactory::FromWebContents(web_contents())) {
+    if (auto* af_driver = factory->DriverForFrame(rfh)) {
+      if (has_target) {
+        if (af_driver->FindLoginFieldsForForm(target_form_id, target_field_id,
+                                              out_username_id,
+                                              out_password_id)) {
           return true;
         }
+      } else if (af_driver->FindLoginFields(out_username_id, out_password_id)) {
+        return true;
       }
     }
   }
 
-  // Fallback to the latest password-bearing FormData reported via FormsSeen in
-  // case PasswordFormManager has not yet completed its asynchronous lookup.
-  if (auto* factory = AutofillDriverFactory::FromWebContents(web_contents())) {
-    if (auto* af_driver = factory->DriverForFrame(rfh)) {
-      if (af_driver->FindLoginFields(out_username_id, out_password_id))
-        return true;
-    }
+  if (has_target && !fallback_password_id.is_null()) {
+    *out_username_id = fallback_username_id;
+    *out_password_id = fallback_password_id;
+    return true;
   }
   return false;
 }
@@ -573,6 +638,10 @@ void ElectronPasswordManagerClient::FillCredentialIntoVerifiedFrame(
     content::WeakDocumentPtr weak_doc,
     content::FrameTreeNodeId ftn_id,
     std::string expected_origin,
+    autofill::FormRendererId target_form_id,
+    autofill::FieldRendererId target_field_id,
+    autofill::FieldRendererId fallback_username_id,
+    autofill::FieldRendererId fallback_password_id,
     std::string credential_id,
     std::string username,
     std::string password,
@@ -606,7 +675,9 @@ void ElectronPasswordManagerClient::FillCredentialIntoVerifiedFrame(
 
   autofill::FieldRendererId username_id;
   autofill::FieldRendererId password_id;
-  if (!ResolveLoginFieldsForFrame(rfh, &username_id, &password_id) ||
+  if (!ResolveLoginFieldsForFrame(rfh, target_form_id, target_field_id,
+                                  fallback_username_id, fallback_password_id,
+                                  &username_id, &password_id) ||
       password_id.is_null()) {
     std::move(callback).Run(false, "no_login_form");
     return;
@@ -672,8 +743,11 @@ void ElectronPasswordManagerClient::FillSavedCredentialForFrame(
               return;
             }
             self->FillCredentialIntoVerifiedFrame(
-                doc, node_id, secret->summary.origin, cred_id,
-                secret->summary.username, secret->password, std::move(cb));
+                doc, node_id, secret->summary.origin,
+                autofill::FormRendererId(), autofill::FieldRendererId(),
+                autofill::FieldRendererId(), autofill::FieldRendererId(),
+                cred_id, secret->summary.username, secret->password,
+                std::move(cb));
           },
           weak_factory_.GetWeakPtr(), weak_doc, ftn_id, credential_id,
           std::move(callback)));
@@ -852,8 +926,7 @@ ElectronPasswordManagerClient::GetURLLoaderFactory() {
       ->GetURLLoaderFactoryForBrowserProcess();
 }
 
-bool ElectronPasswordManagerClient::IsIsolationForPasswordSitesEnabled()
-    const {
+bool ElectronPasswordManagerClient::IsIsolationForPasswordSitesEnabled() const {
   return false;
 }
 

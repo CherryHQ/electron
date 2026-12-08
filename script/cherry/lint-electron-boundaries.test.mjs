@@ -91,3 +91,40 @@ test('rejects unbalanced ENABLE_CHERRY_BROWSER_APIS preprocessor guards', () => 
   assert.equal(violations.length, 1);
   assert.equal(violations[0].rule, 'balanced-cherry-buildflag-guards');
 });
+
+test('rejects manual UpdateTabSpecificPermissions in extensions host', () => {
+  const violations = checkFileBoundaries(
+    'shell/browser/extensions/any_helper.cc',
+    'void Grant() {\n  ext->permissions_data()->UpdateTabSpecificPermissions(1, perms);\n}'
+  );
+  assert.equal(violations.length, 1);
+  assert.equal(violations[0].rule, 'no-manual-tab-specific-permissions');
+});
+
+test('rejects unbounded unzip::Unzip calls using base::DoNothing()', () => {
+  const bad = checkFileBoundaries(
+    'shell/browser/any_unpacker.cc',
+    'unzip::Unzip(unzip::LaunchUnzipper(), src, dst, opts, filter_cb, base::DoNothing(), done_cb);'
+  );
+  assert.equal(bad.length, 1);
+  assert.equal(bad[0].rule, 'no-unbounded-unzip');
+
+  const ok = checkFileBoundaries(
+    'shell/browser/any_unpacker.cc',
+    'unzip::Unzip(unzip::LaunchUnzipper(), src, dst, opts, filter_cb, progress_cb, done_cb);'
+  );
+  assert.deepEqual(ok, []);
+});
+
+test('rejects direct SQLite usage in Chromium-backed services', () => {
+  const histViolations = checkFileBoundaries(
+    'shell/browser/history/any_history_file.cc',
+    'sql::Database db;\nsqlite3_open();'
+  );
+  assert.equal(histViolations.length, 2);
+  assert.equal(histViolations[0].rule, 'no-direct-sqlite-in-chromium-backed-services');
+
+  const pwViolations = checkFileBoundaries('shell/browser/passwords/any_password_file.cc', 'sql::Database db;');
+  assert.equal(pwViolations.length, 1);
+  assert.equal(pwViolations[0].rule, 'no-direct-sqlite-in-chromium-backed-services');
+});

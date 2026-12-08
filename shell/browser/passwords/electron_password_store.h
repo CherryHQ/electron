@@ -124,13 +124,12 @@ class ElectronPasswordStore final
       const std::string& id,
       base::OnceCallback<void(std::optional<CredentialSecret>)> callback);
 
-  void Save(
-      const std::string& origin,
-      const std::string& username,
-      const std::string& password,
-      const std::string& display_name,
-      base::OnceCallback<void(std::optional<CredentialSummary>, std::string)>
-          callback);
+  void Save(const std::string& origin,
+            const std::string& username,
+            const std::string& password,
+            const std::string& display_name,
+            base::OnceCallback<void(std::optional<CredentialSummary>,
+                                    std::string)> callback);
 
   void MarkNeverForOrigin(const std::string& origin,
                           base::OnceCallback<void(bool)> callback);
@@ -145,6 +144,8 @@ class ElectronPasswordStore final
   void ClearAll(base::OnceClosure callback);
   void ClearOrigins(const std::vector<url::Origin>& origins,
                     base::OnceClosure callback);
+  void ClearExceptOrigins(const std::vector<url::Origin>& excluded_origins,
+                          base::OnceClosure callback);
 
   base::WeakPtr<ElectronPasswordStore> GetWeakPtr() {
     return weak_factory_.GetWeakPtr();
@@ -155,19 +156,23 @@ class ElectronPasswordStore final
   void OnLoginsChanged(
       password_manager::PasswordStoreInterface* store,
       const password_manager::PasswordStoreChangeList& changes) override;
-  void OnLoginsRetained(
-      password_manager::PasswordStoreInterface* store,
-      const std::vector<password_manager::StoredCredential>&
-          retained_credentials) override;
+  void OnLoginsRetained(password_manager::PasswordStoreInterface* store,
+                        const std::vector<password_manager::StoredCredential>&
+                            retained_credentials) override;
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
  private:
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   class OneShotConsumer;
-  using FetchCallback = base::OnceCallback<void(
-      std::vector<password_manager::StoredCredential>)>;
+  using FetchCallback =
+      base::OnceCallback<void(std::vector<password_manager::StoredCredential>)>;
 
   void EnsureInitialized();
+  void EnsureStoreForClearIfPresent(
+      base::OnceCallback<void(bool ready)> callback);
+  void ClearByOriginFilter(std::set<std::string> origins,
+                           bool invert_match,
+                           base::OnceClosure callback);
   void FetchAllLogins(FetchCallback callback);
   void OnConsumerDone(OneShotConsumer* consumer);
   void RefreshBlockedOrigins(
@@ -198,8 +203,8 @@ class ElectronPasswordStoreFactory final
   static ElectronPasswordStoreFactory* GetInstance();
 
   ElectronPasswordStoreFactory(const ElectronPasswordStoreFactory&) = delete;
-  ElectronPasswordStoreFactory& operator=(
-      const ElectronPasswordStoreFactory&) = delete;
+  ElectronPasswordStoreFactory& operator=(const ElectronPasswordStoreFactory&) =
+      delete;
 
  private:
   friend class base::NoDestructor<ElectronPasswordStoreFactory>;

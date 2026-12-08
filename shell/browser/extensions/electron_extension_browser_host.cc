@@ -38,6 +38,7 @@
 #include "extensions/common/permissions/permissions_data.h"
 #include "shell/browser/api/electron_api_web_contents.h"
 #include "shell/browser/extensions/electron_extension_tab_util.h"
+#include "shell/browser/extensions/electron_extension_web_contents_observer.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/codec/png_codec.h"
 #include "ui/gfx/geometry/size.h"
@@ -86,6 +87,11 @@ ActiveTabPermissionGranter* EnsureActiveTabPermissionGranter(
   content::BrowserContext* browser_context = web_contents->GetBrowserContext();
   if (!browser_context)
     return nullptr;
+  ElectronExtensionWebContentsObserver::CreateForWebContents(web_contents);
+  if (auto* observer =
+          ElectronExtensionWebContentsObserver::FromWebContents(web_contents)) {
+    observer->SyncTabIdToAllFrames();
+  }
   if (auto* granter =
           ActiveTabPermissionGranter::FromWebContents(web_contents)) {
     return granter;
@@ -280,11 +286,14 @@ void ElectronExtensionBrowserHost::RegisterTab(content::WebContents* wc,
     }
   }
 
+  if (auto* api_wc = electron::api::WebContents::From(wc)) {
+    // Attach ActiveTabPermissionGranter before TabObserver so cross-origin
+    // revocations run prior to broadcasting tabs.onUpdated.
+    EnsureActiveTabPermissionGranter(wc, api_wc->ID());
+  }
+
   auto it = tabs_.find(wc);
   if (it != tabs_.end()) {
-    if (auto* api_wc = electron::api::WebContents::From(wc)) {
-      EnsureActiveTabPermissionGranter(wc, api_wc->ID());
-    }
     bool became_active = !it->second->meta().active && meta.active;
     it->second->set_meta(meta);
     if (became_active) {
@@ -306,7 +315,6 @@ void ElectronExtensionBrowserHost::RegisterTab(content::WebContents* wc,
 
   tabs_.emplace(wc, std::make_unique<TabObserver>(this, wc, meta));
   if (auto* api_wc = electron::api::WebContents::From(wc)) {
-    EnsureActiveTabPermissionGranter(wc, api_wc->ID());
     if (auto* router = EventRouter::Get(browser_context_)) {
       base::DictValue sanitized_tab = BuildTabDict(wc, nullptr);
       const int tab_id = api_wc->ID();

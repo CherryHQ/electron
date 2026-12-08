@@ -297,6 +297,8 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
   GetItemSavePath(item, &path);
   ExplicitTargetCandidate explicit_target;
   explicit_target.save_path = path;
+  explicit_target.target_disposition =
+      download::DownloadItem::TARGET_DISPOSITION_PROMPT;
   if (MaybeInvokeDownloadPolicyHandler(item, default_path,
                                        std::move(explicit_target), &callback)) {
     return;
@@ -438,10 +440,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
       download::DownloadTargetInfo target_info;
       target_info.target_path = save_path;
       target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
-      target_info.target_disposition =
-          explicit_target.use_overwrite_intermediate
-              ? download::DownloadItem::TARGET_DISPOSITION_OVERWRITE
-              : download::DownloadItem::TARGET_DISPOSITION_PROMPT;
+      target_info.target_disposition = explicit_target.target_disposition;
       target_info.insecure_download_status = item->GetInsecureDownloadStatus();
       std::move(download_callback).Run(std::move(target_info));
       return;

@@ -13,6 +13,7 @@
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "components/download/public/common/download_item.h"
 #include "content/public/browser/download_manager_delegate.h"
 #include "shell/browser/ui/file_dialog.h"
 #include "shell/common/gin_converters/browser_apis_converter.h"
@@ -65,6 +66,8 @@ class ElectronDownloadManagerDelegate
     bool prompt = false;
     bool use_overwrite_intermediate = false;
     bool validate_safe_path = false;
+    download::DownloadItem::TargetDisposition target_disposition =
+        download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
   };
 
   // Get the save path set on the associated api::DownloadItem object

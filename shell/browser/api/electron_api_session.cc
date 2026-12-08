@@ -1417,8 +1417,8 @@ void Session::SetNavigationSafetyHandler(v8::Isolate* isolate,
          NavigationSafetyCallback callback) {
         browser_apis::InvokeAsyncDecisionHandler<
             browser_apis::NavigationSafetyDetails,
-            browser_apis::NavigationSafetyDecision>(
-            handler, details, std::move(callback));
+            browser_apis::NavigationSafetyDecision>(handler, details,
+                                                    std::move(callback));
       },
       std::move(js_handler)));
 }
@@ -1438,13 +1438,12 @@ void Session::SetDownloadPolicyHandler(v8::Isolate* isolate,
     return;
   }
   browser_context_->SetDownloadPolicyHandler(base::BindRepeating(
-      [](JsHandler handler,
-         const browser_apis::DownloadPolicyDetails& details,
+      [](JsHandler handler, const browser_apis::DownloadPolicyDetails& details,
          DownloadPolicyCallback callback) {
         browser_apis::InvokeAsyncDecisionHandler<
             browser_apis::DownloadPolicyDetails,
-            browser_apis::DownloadPolicyDecision>(
-            handler, details, std::move(callback));
+            browser_apis::DownloadPolicyDecision>(handler, details,
+                                                  std::move(callback));
       },
       std::move(js_handler)));
 }
@@ -1661,20 +1660,30 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
   gin_helper::Promise<void> promise(isolate);
   v8::Local<v8::Promise> promise_handle = promise.GetHandle();
 
+  if (filter_mode == BrowsingDataFilterBuilder::Mode::kDelete &&
+      origins.empty()) {
+    promise.Resolve();
+    return promise_handle;
+  }
+
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   if (data_type_mask == kClearDataTypeAll) {
     if (auto* pw_store =
-            passwords::ElectronPasswordStore::FromBrowserContextIfExists(
-                browser_context_.get())) {
-      const bool should_clear_all = origins.empty();
+            passwords::ElectronPasswordStore::Get(browser_context_.get())) {
+      const bool should_clear_all =
+          filter_mode == BrowsingDataFilterBuilder::Mode::kPreserve &&
+          origins.empty();
       const bool should_clear_origins =
-          !origins.empty() &&
-          filter_mode == BrowsingDataFilterBuilder::Mode::kDelete;
-      if (should_clear_all || should_clear_origins) {
+          filter_mode == BrowsingDataFilterBuilder::Mode::kDelete &&
+          !origins.empty();
+      const bool should_clear_except_origins =
+          filter_mode == BrowsingDataFilterBuilder::Mode::kPreserve &&
+          !origins.empty();
+      if (should_clear_all || should_clear_origins ||
+          should_clear_except_origins) {
         auto run_remover = base::BindOnce(
             [](base::WeakPtr<ElectronBrowserContext> weak_context,
-               gin_helper::Promise<void> p,
-               BrowsingDataRemover::DataType mask,
+               gin_helper::Promise<void> p, BrowsingDataRemover::DataType mask,
                std::vector<url::Origin> origs,
                BrowsingDataFilterBuilder::Mode fmode,
                BrowsingDataFilterBuilder::OriginMatchingMode omode) {
@@ -1690,8 +1699,10 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
             origins, filter_mode, origin_matching_mode);
         if (should_clear_all) {
           pw_store->ClearAll(std::move(run_remover));
-        } else {
+        } else if (should_clear_origins) {
           pw_store->ClearOrigins(origins, std::move(run_remover));
+        } else {
+          pw_store->ClearExceptOrigins(origins, std::move(run_remover));
         }
         return promise_handle;
       }

@@ -12,6 +12,7 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/values.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/common/extension_id.h"
 
@@ -82,10 +83,15 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   void FinishExtensionLoad(
       base::OnceCallback<void(const Extension*, const std::string&)> cb,
       std::pair<scoped_refptr<const Extension>, std::string> result);
+  void FinishExtensionLoadWithRulesets(
+      base::OnceCallback<void(const Extension*, const std::string&)> cb,
+      std::pair<scoped_refptr<const Extension>, std::string> result,
+      base::DictValue ruleset_install_prefs);
   void AddLoadedExtension(
       base::OnceCallback<void(const Extension*, const std::string&)> cb,
       scoped_refptr<const Extension> extension,
-      const std::string& error_or_warnings);
+      const std::string& error_or_warnings,
+      base::DictValue ruleset_install_prefs);
   void DoLoadExtensionForReload(const ExtensionId& extension_id,
                                 const base::FilePath& path);
 
