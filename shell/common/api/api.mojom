@@ -97,6 +97,10 @@ interface ElectronAutofillDriver {
   HideAutofillPopup();
 };
 
+interface ElectronPasswordSubmitter {
+  SubmitField(uint64 field_renderer_id) => ();
+};
+
 interface ElectronApiIPC {
   // Emits an event on |channel| from the ipcMain JavaScript object in the main
   // process.

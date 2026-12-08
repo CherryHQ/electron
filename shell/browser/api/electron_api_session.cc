@@ -1590,6 +1590,7 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
   v8::Isolate* const isolate = JavascriptEnvironment::GetIsolate();
 
   BrowsingDataRemover::DataType data_type_mask = kClearDataTypeAll;
+  bool clear_all_data_types = true;
   std::vector<url::Origin> origins;
   BrowsingDataFilterBuilder::OriginMatchingMode origin_matching_mode =
       BrowsingDataFilterBuilder::OriginMatchingMode::kThirdPartiesIncluded;
@@ -1600,6 +1601,7 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
     if (std::vector<std::string> data_types;
         options.Get("dataTypes", &data_types)) {
       data_type_mask = GetDataTypeMask(data_types);
+      clear_all_data_types = false;
     }
 
     if (bool avoid_closing_connections;
@@ -1667,7 +1669,7 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
   }
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-  if (data_type_mask == kClearDataTypeAll) {
+  if (clear_all_data_types) {
     if (auto* pw_store =
             passwords::ElectronPasswordStore::Get(browser_context_.get())) {
       const bool should_clear_all =
@@ -1686,7 +1688,12 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
                gin_helper::Promise<void> p, BrowsingDataRemover::DataType mask,
                std::vector<url::Origin> origs,
                BrowsingDataFilterBuilder::Mode fmode,
-               BrowsingDataFilterBuilder::OriginMatchingMode omode) {
+               BrowsingDataFilterBuilder::OriginMatchingMode omode,
+               bool passwords_ok) {
+              if (!passwords_ok) {
+                p.RejectWithErrorMessage("Failed to clear saved passwords");
+                return;
+              }
               if (!weak_context) {
                 p.Resolve();
                 return;

@@ -278,31 +278,20 @@ export function checkFileBoundaries(relPath, content) {
     }
   }
 
-  // Rule 10: Every unzip::Unzip() call in shell/ must pass bounded filter & progress callbacks instead of DoNothing.
+  // Rule 10: Extension loader must delegate CRX unpacking to Chromium SandboxedUnpacker::StartWithCrx.
   if (
-    normalizedPath.startsWith('shell/') &&
+    normalizedPath.startsWith('shell/browser/extensions/') &&
     (normalizedPath.endsWith('.cc') || normalizedPath.endsWith('.h') || normalizedPath.endsWith('.mm'))
   ) {
-    const unzipRe = /\bunzip::Unzip\s*\(/g;
+    const directUnzipRe = /\bunzip::(?:Unzip|GetExtractedInfo)\s*\(/g;
     let m;
-    while ((m = unzipRe.exec(scrubbed)) !== null) {
-      let depth = 1;
-      let idx = m.index + m[0].length;
-      while (idx < scrubbed.length && depth > 0) {
-        if (scrubbed[idx] === '(') depth++;
-        else if (scrubbed[idx] === ')') depth--;
-        idx++;
-      }
-      const callArgs = scrubbed.slice(m.index + m[0].length, Math.max(m.index + m[0].length, idx - 1));
-      if (/\bbase::DoNothing\b/.test(callArgs)) {
-        violations.push({
-          file: normalizedPath,
-          line: lineNumberAt(content, m.index),
-          rule: 'no-unbounded-unzip',
-          message:
-            'unzip::Unzip() calls in shell/ must supply bounded filter and byte-progress callbacks, not base::DoNothing().'
-        });
-      }
+    while ((m = directUnzipRe.exec(scrubbed)) !== null) {
+      violations.push({
+        file: normalizedPath,
+        line: lineNumberAt(content, m.index),
+        rule: 'no-direct-unzip-in-extensions',
+        message: 'Delegate CRX unpacking to Chromium extensions::SandboxedUnpacker::StartWithCrx.'
+      });
     }
   }
 

@@ -101,17 +101,24 @@ test('rejects manual UpdateTabSpecificPermissions in extensions host', () => {
   assert.equal(violations[0].rule, 'no-manual-tab-specific-permissions');
 });
 
-test('rejects unbounded unzip::Unzip calls using base::DoNothing()', () => {
+test('rejects direct unzip calls in shell/browser/extensions/', () => {
   const bad = checkFileBoundaries(
-    'shell/browser/any_unpacker.cc',
+    'shell/browser/extensions/any_unpacker.cc',
     'unzip::Unzip(unzip::LaunchUnzipper(), src, dst, opts, filter_cb, base::DoNothing(), done_cb);'
   );
   assert.equal(bad.length, 1);
-  assert.equal(bad[0].rule, 'no-unbounded-unzip');
+  assert.equal(bad[0].rule, 'no-direct-unzip-in-extensions');
+
+  const badInfo = checkFileBoundaries(
+    'shell/browser/extensions/any_unpacker.cc',
+    'unzip::GetExtractedInfo(unzip::LaunchUnzipper(), src, info_cb);'
+  );
+  assert.equal(badInfo.length, 1);
+  assert.equal(badInfo[0].rule, 'no-direct-unzip-in-extensions');
 
   const ok = checkFileBoundaries(
-    'shell/browser/any_unpacker.cc',
-    'unzip::Unzip(unzip::LaunchUnzipper(), src, dst, opts, filter_cb, progress_cb, done_cb);'
+    'shell/browser/extensions/any_unpacker.cc',
+    'unpacker->StartWithCrx(CRXFileInfo(crx_path, crx_file::VerifierFormat::CRX3));'
   );
   assert.deepEqual(ok, []);
 });

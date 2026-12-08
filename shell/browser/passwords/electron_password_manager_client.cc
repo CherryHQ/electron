@@ -32,6 +32,8 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
+#include "mojo/public/cpp/bindings/associated_remote.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "net/base/schemeful_site.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "shell/browser/api/electron_api_web_contents.h"
@@ -41,7 +43,9 @@
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/passwords/electron_password_store.h"
 #include "shell/browser/security/security_state_helper.h"
+#include "shell/common/api/api.mojom.h"
 #include "shell/common/gin_helper/dictionary.h"
+#include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "url/gurl.h"
 #include "v8/include/v8-function.h"
 
@@ -66,17 +70,36 @@ class SuggestionSessionState : public base::RefCounted<SuggestionSessionState> {
   ~SuggestionSessionState() = default;
 };
 
+bool IsNewOrConfirmationPasswordTarget(
+    const password_manager::PasswordForm& parsed,
+    autofill::FieldRendererId target_field_id) {
+  if (target_field_id.is_null())
+    return false;
+  if (parsed.new_password_element_renderer_id == target_field_id ||
+      parsed.confirmation_password_element_renderer_id == target_field_id) {
+    return true;
+  }
+  for (const auto& field : parsed.form_data.fields()) {
+    if (field.renderer_id() == target_field_id &&
+        AutofillDriver::IsNewPasswordField(field)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool PasswordFormMatchesTarget(const password_manager::PasswordForm& parsed,
                                autofill::FormRendererId target_form_id,
                                autofill::FieldRendererId target_field_id) {
+  if (IsNewOrConfirmationPasswordTarget(parsed, target_field_id))
+    return false;
   if (!target_form_id.is_null() &&
       parsed.form_data.renderer_id() == target_form_id) {
     return true;
   }
   if (!target_field_id.is_null()) {
     if (parsed.username_element_renderer_id == target_field_id ||
-        parsed.password_element_renderer_id == target_field_id ||
-        parsed.new_password_element_renderer_id == target_field_id) {
+        parsed.password_element_renderer_id == target_field_id) {
       return true;
     }
     for (const auto& field : parsed.form_data.fields()) {
@@ -552,7 +575,7 @@ void ElectronPasswordManagerClient::ShowPasswordSuggestionsForField(
                                     target_field_id, fb_username_id,
                                     fb_password_id, cid,
                                     secret->summary.username, secret->password,
-                                    base::DoNothing());
+                                    /*submit=*/false, base::DoNothing());
                               },
                               client, st->weak_doc, st->ftn_id, st->origin,
                               st->form_id, st->trigger_field_id,
@@ -598,7 +621,11 @@ bool ElectronPasswordManagerClient::ResolveLoginFieldsForFrame(
         continue;
       const password_manager::PasswordForm* parsed =
           manager->GetParsedObservedForm();
-      if (!parsed || parsed->password_element_renderer_id.is_null())
+      if (!parsed)
+        continue;
+      if (IsNewOrConfirmationPasswordTarget(*parsed, target_field_id))
+        return false;
+      if (parsed->password_element_renderer_id.is_null())
         continue;
       if (has_target && !PasswordFormMatchesTarget(*parsed, target_form_id,
                                                    target_field_id)) {
@@ -645,6 +672,7 @@ void ElectronPasswordManagerClient::FillCredentialIntoVerifiedFrame(
     std::string credential_id,
     std::string username,
     std::string password,
+    bool submit,
     base::OnceCallback<void(bool, std::string)> callback) {
   content::RenderFrameHost* rfh = weak_doc.AsRenderFrameHostIfValid();
   if (!rfh || rfh->GetFrameTreeNodeId() != ftn_id ||
@@ -695,18 +723,52 @@ void ElectronPasswordManagerClient::FillCredentialIntoVerifiedFrame(
       autofill::FieldPropertiesFlags::kAutofilledOnUserTrigger,
       base::BindOnce(
           [](base::WeakPtr<ElectronPasswordManagerClient> self,
-             std::string cred_id,
+             content::WeakDocumentPtr doc, content::FrameTreeNodeId node_id,
+             std::string expected_orig, std::string cred_id,
+             autofill::FieldRendererId pw_field_id, bool do_submit,
              base::OnceCallback<void(bool, std::string)> cb, bool filled) {
-            if (filled && self && !self->web_contents()->IsBeingDestroyed()) {
+            if (!filled) {
+              std::move(cb).Run(false, "no_login_form");
+              return;
+            }
+            if (self && !self->web_contents()->IsBeingDestroyed()) {
               if (auto* st = ElectronPasswordStore::FromBrowserContextIfExists(
                       self->web_contents()->GetBrowserContext())) {
                 st->MarkUsed(cred_id);
               }
+              if (do_submit) {
+                content::RenderFrameHost* target_rfh =
+                    doc.AsRenderFrameHostIfValid();
+                std::string current_origin;
+                if (target_rfh && target_rfh->GetFrameTreeNodeId() == node_id &&
+                    self->IsFrameEligibleForPasswordAutofill(target_rfh,
+                                                             &current_origin) &&
+                    current_origin == expected_orig) {
+                  auto submitter = std::make_unique<mojo::AssociatedRemote<
+                      mojom::ElectronPasswordSubmitter>>();
+                  auto* submitter_ptr = submitter.get();
+                  target_rfh->GetRemoteAssociatedInterfaces()->GetInterface(
+                      submitter_ptr);
+                  (*submitter_ptr)
+                      ->SubmitField(
+                          pw_field_id.value(),
+                          mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+                              base::BindOnce(
+                                  [](std::unique_ptr<mojo::AssociatedRemote<
+                                         mojom::ElectronPasswordSubmitter>>,
+                                     base::OnceCallback<void(bool, std::string)>
+                                         done) {
+                                    std::move(done).Run(true, std::string());
+                                  },
+                                  std::move(submitter), std::move(cb))));
+                  return;
+                }
+              }
             }
-            std::move(cb).Run(filled, filled ? std::string() : "no_login_form");
+            std::move(cb).Run(true, std::string());
           },
-          weak_factory_.GetWeakPtr(), std::move(credential_id),
-          std::move(callback)));
+          weak_factory_.GetWeakPtr(), weak_doc, ftn_id, expected_origin,
+          std::move(credential_id), password_id, submit, std::move(callback)));
 }
 
 void ElectronPasswordManagerClient::FillSavedCredentialForFrame(
@@ -714,7 +776,6 @@ void ElectronPasswordManagerClient::FillSavedCredentialForFrame(
     const std::string& credential_id,
     bool submit,
     base::OnceCallback<void(bool, std::string)> callback) {
-  (void)submit;
   if (!target_rfh || !target_rfh->IsRenderFrameLive() ||
       web_contents()->IsBeingDestroyed()) {
     std::move(callback).Run(false, "no_login_form");
@@ -735,7 +796,7 @@ void ElectronPasswordManagerClient::FillSavedCredentialForFrame(
       base::BindOnce(
           [](base::WeakPtr<ElectronPasswordManagerClient> self,
              content::WeakDocumentPtr doc, content::FrameTreeNodeId node_id,
-             std::string cred_id,
+             std::string cred_id, bool do_submit,
              base::OnceCallback<void(bool, std::string)> cb,
              std::optional<CredentialSecret> secret) {
             if (!self || !secret || secret->summary.blocked_by_user) {
@@ -746,10 +807,10 @@ void ElectronPasswordManagerClient::FillSavedCredentialForFrame(
                 doc, node_id, secret->summary.origin,
                 autofill::FormRendererId(), autofill::FieldRendererId(),
                 autofill::FieldRendererId(), autofill::FieldRendererId(),
-                cred_id, secret->summary.username, secret->password,
+                cred_id, secret->summary.username, secret->password, do_submit,
                 std::move(cb));
           },
-          weak_factory_.GetWeakPtr(), weak_doc, ftn_id, credential_id,
+          weak_factory_.GetWeakPtr(), weak_doc, ftn_id, credential_id, submit,
           std::move(callback)));
 }
 

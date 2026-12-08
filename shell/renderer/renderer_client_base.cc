@@ -38,8 +38,16 @@
 #include "shell/renderer/electron_api_service_impl.h"
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "components/autofill/content/renderer/autofill_agent.h"
+#include "components/autofill/content/renderer/form_autofill_util.h"
 #include "components/autofill/content/renderer/password_autofill_agent.h"
 #include "components/autofill/content/renderer/password_generation_agent.h"
+#include "components/autofill/core/common/unique_ids.h"
+#include "content/public/renderer/render_frame_observer.h"
+#include "mojo/public/cpp/bindings/associated_receiver_set.h"
+#include "shell/common/api/api.mojom.h"
+#include "third_party/blink/public/web/web_document.h"
+#include "third_party/blink/public/web/web_form_control_element.h"
+#include "third_party/blink/public/web/web_input_element.h"
 #else
 #include "shell/renderer/electron_autofill_agent.h"
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
@@ -147,6 +155,58 @@ class ExtensionURLLoaderThrottleProvider
   void SetOnline(bool is_online) override {}
 };
 #endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+class ElectronPasswordSubmitterImpl final
+    : public content::RenderFrameObserver,
+      public mojom::ElectronPasswordSubmitter {
+ public:
+  explicit ElectronPasswordSubmitterImpl(content::RenderFrame* render_frame)
+      : content::RenderFrameObserver(render_frame) {
+    render_frame->GetAssociatedInterfaceRegistry()
+        ->AddInterface<mojom::ElectronPasswordSubmitter>(
+            base::BindRepeating(&ElectronPasswordSubmitterImpl::BindReceiver,
+                                base::Unretained(this)));
+  }
+
+  ElectronPasswordSubmitterImpl(const ElectronPasswordSubmitterImpl&) = delete;
+  ElectronPasswordSubmitterImpl& operator=(
+      const ElectronPasswordSubmitterImpl&) = delete;
+
+ private:
+  ~ElectronPasswordSubmitterImpl() override = default;
+
+  void BindReceiver(
+      mojo::PendingAssociatedReceiver<mojom::ElectronPasswordSubmitter>
+          receiver) {
+    receivers_.Add(this, std::move(receiver));
+  }
+
+  // content::RenderFrameObserver:
+  void OnDestruct() override { delete this; }
+
+  // mojom::ElectronPasswordSubmitter:
+  void SubmitField(uint64_t field_renderer_id,
+                   SubmitFieldCallback callback) override {
+    blink::WebFormControlElement form_control =
+        autofill::form_util::GetFormControlByRendererId(
+            autofill::FieldRendererId(field_renderer_id));
+    if (!form_control.IsNull() && render_frame() &&
+        render_frame()->GetWebFrame() &&
+        form_control.GetDocument() ==
+            render_frame()->GetWebFrame()->GetDocument()) {
+      blink::WebInputElement input =
+          form_control.DynamicTo<blink::WebInputElement>();
+      if (!input.IsNull()) {
+        input.DispatchSimulatedEnter();
+      }
+    }
+    std::move(callback).Run();
+  }
+
+  mojo::AssociatedReceiverSet<mojom::ElectronPasswordSubmitter> receivers_;
+};
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 void SetIsWebView(v8::Isolate* isolate, v8::Local<v8::Object> object) {
   gin_helper::Dictionary dict(isolate, object);
@@ -383,6 +443,7 @@ void RendererClientBase::RenderFrameCreated(
   new autofill::AutofillAgent(render_frame, std::move(password_autofill_agent),
                               /*password_generation_agent=*/nullptr,
                               associated_interfaces);
+  new ElectronPasswordSubmitterImpl(render_frame);
 #elif defined(TOOLKIT_VIEWS)
   new AutofillAgent(render_frame,
                     render_frame->GetAssociatedInterfaceRegistry());
@@ -798,7 +859,7 @@ bool RendererClientBase::IsLinkVisited(uint64_t link_hash) {
 }
 
 void RendererClientBase::AddOrUpdateVisitedLinkSalt(const url::Origin& origin,
-                                                      uint64_t salt) {
+                                                    uint64_t salt) {
   if (visited_link_reader_)
     visited_link_reader_->AddOrUpdateSalt(origin, salt);
 }

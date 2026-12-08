@@ -8,10 +8,13 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_split.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host_view.h"
@@ -87,6 +90,10 @@ bool IsPasswordField(const autofill::FormFieldData& field) {
   return field.form_control_type() == autofill::FormControlType::kInputPassword;
 }
 
+bool IsCurrentPasswordField(const autofill::FormFieldData& field) {
+  return IsPasswordField(field) && !AutofillDriver::IsNewPasswordField(field);
+}
+
 bool IsUsernameCandidateField(const autofill::FormFieldData& field) {
   auto type = field.form_control_type();
   return type == autofill::FormControlType::kInputText ||
@@ -104,7 +111,7 @@ const autofill::FormFieldData* FindFieldById(const autofill::FormData& form,
 
 bool FormHasPasswordField(const autofill::FormData& form) {
   for (const auto& field : form.fields()) {
-    if (IsPasswordField(field))
+    if (IsCurrentPasswordField(field))
       return true;
   }
   return false;
@@ -147,6 +154,20 @@ AutofillDriver::GetAutofillAgent() {
 }
 
 // static
+bool AutofillDriver::IsNewPasswordField(const autofill::FormFieldData& field) {
+  if (field.autocomplete_attribute().empty())
+    return false;
+  std::string lower = base::ToLowerASCII(field.autocomplete_attribute());
+  for (std::string_view token : base::SplitStringPiece(
+           lower, base::kWhitespaceASCII, base::TRIM_WHITESPACE,
+           base::SPLIT_WANT_NONEMPTY)) {
+    if (token == "new-password")
+      return true;
+  }
+  return false;
+}
+
+// static
 bool AutofillDriver::ExtractLoginFieldsFromForm(
     const autofill::FormData& form,
     autofill::FieldRendererId trigger_field_id,
@@ -161,6 +182,8 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
       if (fields[i].renderer_id() != trigger_field_id)
         continue;
       if (IsPasswordField(fields[i])) {
+        if (IsNewPasswordField(fields[i]))
+          return false;
         autofill::FieldRendererId candidate_user;
         for (size_t j = i; j > 0; --j) {
           if (IsUsernameCandidateField(fields[j - 1])) {
@@ -174,14 +197,14 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
       }
       if (IsUsernameCandidateField(fields[i])) {
         for (size_t j = i + 1; j < fields.size(); ++j) {
-          if (IsPasswordField(fields[j])) {
+          if (IsCurrentPasswordField(fields[j])) {
             *out_username_id = fields[i].renderer_id();
             *out_password_id = fields[j].renderer_id();
             return true;
           }
         }
         for (const auto& field : fields) {
-          if (IsPasswordField(field)) {
+          if (IsCurrentPasswordField(field)) {
             *out_username_id = fields[i].renderer_id();
             *out_password_id = field.renderer_id();
             return true;
@@ -197,7 +220,7 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
   for (const auto& field : fields) {
     if (IsUsernameCandidateField(field)) {
       candidate_user = field.renderer_id();
-    } else if (IsPasswordField(field)) {
+    } else if (IsCurrentPasswordField(field)) {
       *out_username_id = candidate_user;
       *out_password_id = field.renderer_id();
       return true;
@@ -305,7 +328,7 @@ void AutofillDriver::MaybeShowPasswordSuggestions(
     return;
 
   std::string field_kind;
-  if (IsPasswordField(field)) {
+  if (IsCurrentPasswordField(field)) {
     field_kind = "password";
   } else if (IsUsernameCandidateField(field)) {
     field_kind = "username";
