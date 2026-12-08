@@ -32,6 +32,10 @@ on:
         description: 'Force full gclient sync even when DEPS and patches are unchanged'
         default: false
         type: boolean
+      build_symbols:
+        description: 'Generate lightweight Breakpad symbols (symbol_level=1) for crashReporter/Sentry (auto-enabled on release tags)'
+        default: false
+        type: boolean
   push:
     tags:
       - 'v*-cherry.*'
@@ -58,6 +62,7 @@ jobs:
     outputs:
       version: ${{ steps.meta.outputs.version }}
       release_tag: ${{ steps.meta.outputs.release_tag }}
+      build_symbols: ${{ steps.meta.outputs.build_symbols }}
       matrix: ${{ steps.meta.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
@@ -70,6 +75,7 @@ jobs:
           IN_PLATFORMS: ${{ inputs.platforms || 'mac,linux,windows' }}
           IN_VERSION: ${{ inputs.electron_version }}
           IN_TAG: ${{ inputs.release_tag }}
+          IN_BUILD_SYMBOLS: ${{ inputs.build_symbols }}
         run: |
           set -euo pipefail
           version=${IN_VERSION#v}
@@ -79,6 +85,10 @@ jobs:
           fi
           tag=$IN_TAG
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
+          build_symbols=0
+          if [ -n "$tag" ] || [ "${IN_BUILD_SYMBOLS:-false}" = true ]; then
+            build_symbols=1
+          fi
           matrix=$(python3 - "$IN_PLATFORMS" <<'EOF'
           import json, sys
           defaults = {"mac": "arm64,x64", "linux": "x64,arm64", "windows": "x64,arm64"}
@@ -95,12 +105,14 @@ jobs:
           )
           echo "version=$version" >>"$GITHUB_OUTPUT"
           echo "release_tag=$tag" >>"$GITHUB_OUTPUT"
+          echo "build_symbols=$build_symbols" >>"$GITHUB_OUTPUT"
           echo "matrix=$matrix" >>"$GITHUB_OUTPUT"
           {
             echo "### Cherry Electron build"
             echo "- version: \`$version\`"
             echo "- commit: \`$GITHUB_SHA\`"
             echo "- release tag: \`${tag:-<none>}\`"
+            echo "- symbols: \`$([ "$build_symbols" = 1 ] && echo "lightweight (symbol_level=1)" || echo "disabled (symbol_level=0)")\`"
             echo "- matrix: \`$matrix\`"
           } >>"$GITHUB_STEP_SUMMARY"
           mkdir -p "$CHERRY_BUILD_ROOT/artifacts/$OUT_SUB"
@@ -120,6 +132,8 @@ jobs:
         with:
           sparse-checkout: script/cherry
       - name: Build ${{ matrix.os }} (${{ matrix.archs }})
+        env:
+          CHERRY_BUILD_SYMBOLS: ${{ needs.prepare.outputs.build_symbols }}
         run: |
           script/cherry/ci/build-${{ matrix.os }}.sh "$GITHUB_SHA" \
             "${{ needs.prepare.outputs.version }}" "${{ matrix.archs }}" "$OUT_SUB"
@@ -138,6 +152,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.build.result == 'success' && needs.prepare.outputs.release_tag || '' }}
+          SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
+          SENTRY_ORG: ${{ vars.SENTRY_ORG }}
+          SENTRY_PROJECT: ${{ vars.SENTRY_PROJECT }}
         run: |
           script/cherry/ci/publish.sh "$OUT_SUB" "${{ needs.prepare.outputs.version }}" "$RELEASE_TAG" "$GITHUB_SHA"
           if [ "${{ needs.build.result }}" != success ] && [ -n "${{ needs.prepare.outputs.release_tag }}" ]; then
