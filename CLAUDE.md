@@ -298,8 +298,23 @@ The artifact is uploaded unarchived (`archive: false`), so it downloads as raw m
 
 ### Branch Convention
 
-- `cherry` (`origin/cherry`) is the default Cherry Studio branch (with `patches/cherry/`, `build/args/cherry_release.gn`, and CI scripts).
+- `cherry` (`origin/cherry`) is the default Cherry Studio branch (with `patches/cherry/`, `build/args/cherry_release.gn`, `build/args/cherry_dev.gn`, `script/cherry/dev-build.sh`, and CI scripts).
 - `main` mirrors upstream `electron/electron`.
+
+### Local Fast Incremental Dev Build
+
+- Use `build/args/cherry_dev.gn` (based on upstream-supported non-component `testing.gn` with `dcheck_always_on = true`, `is_official_build = false`, `enable_dsyms = false`, `enable_resource_allowlist_generation = false`, `symbol_level = 1`, `blink_symbol_level = 0`, `v8_symbol_level = 0`) for daily C++ iteration.
+- Run `./script/cherry/dev-build.sh --dev` (default `-j 32`; uses `rsync -a --checksum` diff sync against `merge-base`, shared `SCCACHE_DIR=$HOME/electron-build/sccache`, and skips `gn gen` when `args.gn` is unchanged). Supports `--release`, `--lib-only`, `--no-sync`, `--jobs N`, and `--target`.
+- Outputs to `$HOME/electron-build/mac/src/out/Dev-arm64` (~14G; ~74 min one-time cold build, ~35s single-file incremental rebuild). Launch from Cherry Studio with:
+  ```bash
+  CHERRY_ELECTRON_FORK_OUT=$HOME/electron-build/mac/src/out/Dev-arm64 pnpm dev:fork
+  ```
+
+### Production CI Build & Crash Symbols
+
+- `build/args/cherry_release.gn` sets `blink_symbol_level = 0` and `v8_symbol_level = 0` globally while keeping `enable_resource_allowlist_generation` enabled from `release.gn`.
+- When `CHERRY_BUILD_SYMBOLS=1` (auto-enabled on `release_tag` builds or manually via `workflow_dispatch.inputs.build_symbols` in `.github/workflows/cherry-build.yml`), `script/cherry/ci/build-tree.sh` enables `symbol_level = 1` (+ `enable_dsyms = true` on macOS), builds `electron:electron_symbols` (`breakpad_symbols`, or Windows `electron.exe.pdb` fallback) into `electron-v<ver>-<platform>-<arch>-symbols.zip`, and `script/cherry/ci/publish.sh` uploads debug files with `sentry-cli` when `SENTRY_AUTH_TOKEN` / `SENTRY_ORG` / `SENTRY_PROJECT` and `sentry-cli` are available. Non-tag CI builds default to `symbol_level = 0` and `enable_dsyms = false`.
+- `script/cherry/ci/build-tree.sh` skips redundant `gn gen` when `args.gn` is unchanged and `build.ninja` exists; `script/cherry/ci/build-linux.sh` defaults container concurrency to `${CHERRY_LINUX_JOBS:-$(nproc)}`.
 
 ### macOS Host Caches & Build Root
 
@@ -307,10 +322,10 @@ Default `CHERRY_BUILD_ROOT` is `$HOME/electron-build` (`/Users/cherryai002/elect
 
 | Purpose | Path | Notes |
 |---|---|---|
-| `sccache` compiler cache (`SCCACHE_DIR`) | `$HOME/electron-build/sccache` | Shared by macOS native and macOS -> Windows bare-metal cross-compile (`SCCACHE_CACHE_SIZE=150G`, also set in `~/actions-runner-electron/.env`) |
+| `sccache` compiler cache (`SCCACHE_DIR`) | `$HOME/electron-build/sccache` | Shared by macOS native CI, macOS -> Windows bare-metal cross-compile, and local `dev-build.sh` (`SCCACHE_CACHE_SIZE=150G`, also set in `~/actions-runner-electron/.env`) |
 | Git object cache (`GIT_CACHE_PATH`) | `$HOME/electron-build/git-cache` | Persistent Chromium/Electron git mirror cache |
 | Packaged Windows toolchain (`CHERRY_WIN_TOOLCHAIN_DIR` / `DEPOT_TOOLS_WIN_TOOLCHAIN_BASE_URL`) | `$HOME/electron-build/win-toolchain` | Contains `HASH` and packaged VS / Windows SDK zip for bare-metal cross-compilation |
-| Persistent `gclient` checkout & build tree | `$HOME/electron-build/mac` | Contains `src/out/Release-{arm64,x64,win-x64,win-arm64}` and `.cherry-sync-fingerprint` (used by `script/cherry/ci/build-tree.sh` to skip redundant `gclient sync -f` when `.gclient`, `DEPS`, `yarn.lock`, and `patches/**` are unchanged) |
+| Persistent `gclient` checkout & build tree | `$HOME/electron-build/mac` | Contains `src/out/Dev-arm64` (~14G, local fast dev cache — **DO NOT DELETE**), `src/out/Release-{arm64,x64,win-x64,win-arm64}`, and `.cherry-sync-fingerprint` (used by `script/cherry/ci/build-tree.sh` to skip redundant `gclient sync -f` when `.gclient`, `DEPS`, `yarn.lock`, and `patches/**` are unchanged) |
 | Build artifacts directory | `$HOME/electron-build/artifacts` | Output zips & headers; mounted into the Linux container as `/artifacts` |
 | `depot_tools` | `$HOME/electron-build/depot_tools` | Host `depot_tools` checkout |
 | Build logs | `$HOME/electron-build/logs` | Local build logs |
@@ -326,6 +341,7 @@ Default `CHERRY_BUILD_ROOT` is `$HOME/electron-build` (`/Users/cherryai002/elect
 
 ### Cache Hygiene & Related Files
 
+- **Never delete or run `gn clean` on `$HOME/electron-build/mac/src/out/Dev-arm64` (or `Release-*` / `sccache`) without explicit user confirmation** — wiping `Dev-arm64` forces a ~74 min cold rebuild.
 - Stopping Colima (`colima stop -p electron-linux`) preserves Linux caches; running `colima delete -p electron-linux` wipes `/sccache` and `/work`.
 - Keep `SCCACHE_CACHE_SIZE=150G` (if `sccache` starts with the default 10 GiB limit, `script/cherry/ci/build-tree.sh` restarts it automatically).
-- Related config & scripts: `build/cherry/env.example`, `script/cherry/ci/build-mac.sh`, `script/cherry/ci/build-windows.sh`, `script/cherry/ci/build-linux.sh`, `script/cherry/ci/build-tree.sh`, `.github/workflows/cherry-build.yml`.
+- Related config & scripts: `build/cherry/env.example`, `build/args/cherry_release.gn`, `build/args/cherry_dev.gn`, `script/cherry/dev-build.sh`, `script/cherry/ci/build-mac.sh`, `script/cherry/ci/build-windows.sh`, `script/cherry/ci/build-linux.sh`, `script/cherry/ci/build-tree.sh`, `script/cherry/ci/publish.sh`, `.github/workflows/cherry-build.yml`.

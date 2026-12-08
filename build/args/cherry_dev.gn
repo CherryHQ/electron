@@ -1,0 +1,10 @@
+import("//electron/build/args/testing.gn")
+
+# Fast local incremental development build (upstream-supported non-component testing build):
+# - Inherits is_component_build=false, is_official_build=false (no ThinLTO/PGO), dcheck_always_on=true.
+# - Disables dSYM, Blink/V8 debug symbols, and static resource allowlist generation (~22s savings per link).
+enable_dsyms = false
+enable_resource_allowlist_generation = false
+symbol_level = 1
+blink_symbol_level = 0
+v8_symbol_level = 0
