@@ -1292,6 +1292,20 @@ session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
 
 Passing `null` instead of a function resets the handler to its default state.
 
+#### `ses.setNavigationSafetyHandler(handler)`
+
+* `handler` Function | null
+  * `details` [NavigationSafetyDetails](structures/navigation-safety-details.md)
+
+Sets an asynchronous handler called on main-frame and subframe navigation starts and redirects. The handler returns a [`NavigationSafetyDecision`](structures/navigation-safety-decision.md) (or a `Promise` resolving to one). Passing `null` disables navigation safety interception.
+
+#### `ses.setDownloadPolicyHandler(handler)`
+
+* `handler` Function | null
+  * `details` [DownloadPolicyDetails](structures/download-policy-details.md)
+
+Sets an asynchronous handler called during download target determination before showing a save dialog or committing a target path. The handler returns a [`DownloadPolicyDecision`](structures/download-policy-decision.md) (or a `Promise` resolving to one). Passing `null` restores default save-dialog behavior.
+
 #### `ses.setDevicePermissionHandler(handler)`
 
 * `handler` Function\<boolean> | null
@@ -1945,6 +1959,14 @@ session is persisted on disk.  For in memory sessions this returns `null`.
 #### `ses.cookies` _Readonly_
 
 A [`Cookies`](cookies.md) object for this session.
+
+#### `ses.downloads` _Readonly_
+
+A [`SessionDownloads`](session-downloads.md) object for this session.
+
+#### `ses.history` _Readonly_
+
+A [`SessionHistory`](session-history.md) object for this session.
 
 #### `ses.extensions` _Readonly_
 

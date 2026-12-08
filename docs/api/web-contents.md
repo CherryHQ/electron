@@ -407,6 +407,11 @@ Returns:
 * `url` string
 * `httpResponseCode` Integer - -1 for non HTTP navigations
 * `httpStatusText` string - empty for non HTTP navigations
+* `details` Object (optional) - Additional navigation metadata.
+  * `transitionType` string - Chromium page transition type (for example `link`, `typed`, or `reload`).
+  * `redirectChain` string[] - Redirect URL chain for this navigation.
+  * `httpStatusCode` Integer - HTTP response code, or `-1` when unavailable.
+  * `wasRendererInitiated` boolean - Whether the navigation was initiated by a renderer frame.
 
 Emitted when a main frame navigation is done.
 
@@ -421,7 +426,12 @@ Returns:
 * `event` Event
 * `url` string
 * `httpResponseCode` Integer - -1 for non HTTP navigations
-* `httpStatusText` string - empty for non HTTP navigations,
+* `httpStatusText` string - empty for non HTTP navigations
+* `details` Object (optional) - Additional navigation metadata.
+  * `transitionType` string - Chromium page transition type (for example `link`, `typed`, or `reload`).
+  * `redirectChain` string[] - Redirect URL chain for this navigation.
+  * `httpStatusCode` Integer - HTTP response code, or `-1` when unavailable.
+  * `wasRendererInitiated` boolean - Whether the navigation was initiated by a renderer frame.,
 * `isMainFrame` boolean
 * `frameProcessId` Integer
 * `frameRoutingId` Integer
@@ -753,6 +763,15 @@ a meta tag:
 ```html
 <meta name='theme-color' content='#ff0000'>
 ```
+
+#### Event: 'security-state-changed'
+
+Returns:
+
+* `event` Event
+* `state` [SecurityState](structures/security-state.md) - Updated visible security state for the page.
+
+Emitted when the page's visible TLS certificate, mixed-content state, or navigation safety security level changes.
 
 #### Event: 'update-target-url'
 
@@ -1145,6 +1164,20 @@ win.loadFile('src/index.html')
 
 Initiates a download of the resource at `url` without navigating. The
 `will-download` event of `session` will be triggered.
+
+#### `contents.download(options)`
+
+* `options` [WebContentsDownloadOptions](structures/web-contents-download-options.md)
+
+Returns `Promise<DownloadItem>` - Resolves with the correlated [`DownloadItem`](download-item.md) once the download request begins, or rejects if the download fails to start.
+
+#### `contents.getSecurityState()`
+
+Returns [`SecurityState`](structures/security-state.md) - The current visible security state for the page, including TLS certificate details, mixed content flags, and malicious content classification.
+
+#### `contents.showCertificateViewer()` _macOS_ _Windows_
+
+Returns `boolean` - Opens the platform's native read-only TLS certificate chain viewer for the current page. Returns `true` if a certificate viewer was scheduled to open, or `false` if the page has no TLS certificate or the platform does not provide a native viewer.
 
 #### `contents.getURL()`
 
