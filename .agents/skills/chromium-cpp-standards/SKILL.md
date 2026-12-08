@@ -22,7 +22,11 @@ Generic ISO C++ guides that assume exceptions, `std::shared_ptr`, `std::mutex`-h
   - `shell/common/` must never depend on `shell/browser/` or `shell/renderer/`.
   - Core browser objects (such as `ElectronBrowserContext` headers) must stay free of `v8/` and non-forward `gin/` dependencies so core state remains decoupled from JS wrappers.
   - Isolate platform-specific UI/OS code in `_mac.mm`, `_win.cc`, `_linux.cc`, or `_views.cc` gated by `BUILDFLAG(...)` / `TOOLKIT_VIEWS`.
-- **Upstream-first design**: Reuse Chromium services, observers, and security boundaries (`//content`, `//components`, `//extensions`, `//net`) instead of writing parallel state machines or accessing Chromium internal storage directly. Only add entries under `patches/` when Electron's layer genuinely cannot express the behavior.
+- **Upstream-first design**: Reuse Chromium services, observers, and security boundaries (`//content`, `//components`, `//extensions`, `//net`) instead of writing parallel state machines or accessing Chromium internal storage directly. Only add entries under `patches/` when Electron's layer genuinely cannot express the behavior. When `//chrome/browser/` cannot be linked directly (because it pulls `Profile`/`Browser`/Sync/UI) and Electron implements a thin orchestrator over `//content` and `//components`, treat the corresponding `//chrome/browser/` implementation as the behavioral spec and audit four recurring divergence classes:
+  - **Multi-state and cross-restart lifecycles**: Handle non-terminal interruptions/resumes and re-check persisted state across session restarts so in-memory caches stay accurate and observers remain attached.
+  - **In-memory vs. persisted truth and disk cleanup**: Synchronize persisted preferences/metadata and delete superseded version directories or artifacts on every replacement, upgrade, and rejection path.
+  - **Async backend failure and drop semantics**: Never assume void callbacks, boolean stubs, or queued DB tasks imply write success or execution; verify persistence when needed and settle pending promises if backend queues drain on shutdown/open failure.
+  - **Read vs. write policy separation**: Keep save/prompt suppression flags separate from autofill/read eligibility unless the contract explicitly unifies them.
 
 ## 2. Chromium C++ Language Profile & Hard Prohibitions
 
@@ -110,4 +114,5 @@ Before finishing any C++ change:
 - [ ] Multi-step async flows use a `SEQUENCE_CHECKER`-guarded operation/state machine with RAII cleanup and zero reference cycles.
 - [ ] Browser boundary validates untrusted renderer/JS arguments cleanly, uses `WeakDocumentPtr` + `FrameTreeNodeId` across async hops, and avoids calling `GetIsolate()` in destructors.
 - [ ] Backend failures propagate cleanly, all documented options are implemented, and state-transition edge cases (create, update enabled/disabled, invalid transition, rollback) are verified.
+- [ ] Thin Electron orchestrators over `//components` match `//chrome/browser/` semantics across restart, interruption/resume, backend failure/drop, disk cleanup, and read/write policy boundaries.
 - [ ] New files are added to `filenames.gni`, public docs match implementation, and `lint.js --cpp` / `lint:cherry-boundaries` pass.

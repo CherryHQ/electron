@@ -83,6 +83,7 @@ class ElectronDownloadManagerDelegate
 
   void OnDownloadPathGenerated(const std::string& download_guid,
                                download::DownloadTargetCallback callback,
+                               bool prompt,
                                const base::FilePath& default_path);
 
   void OnDownloadSaveDialogDone(

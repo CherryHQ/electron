@@ -3517,7 +3517,8 @@ v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
     for (const auto& [name, value] : headers) {
       if (!net::HttpUtil::IsValidHeaderName(name) ||
           !net::HttpUtil::IsValidHeaderValue(value)) {
-        promise.RejectWithErrorMessage("Invalid HTTP header in options.headers");
+        promise.RejectWithErrorMessage(
+            "Invalid HTTP header in options.headers");
         return handle;
       }
       const std::string lower = base::ToLowerASCII(name);
@@ -3590,24 +3591,21 @@ v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
 
   auto* delegate = static_cast<ElectronDownloadManagerDelegate*>(
       browser_context->GetDownloadManagerDelegate());
-  if (delegate && (!save_path.empty() || max_bytes > 0 || prompt)) {
+  if (delegate) {
     delegate->RegisterPendingDownloadOptions(
-        guid,
-        ElectronDownloadManagerDelegate::PendingDownloadOptions{
-            save_path, max_bytes, prompt});
+        guid, ElectronDownloadManagerDelegate::PendingDownloadOptions{
+                  save_path, max_bytes, prompt});
   }
 
   download_params->set_callback(base::BindOnce(
       [](gin_helper::Promise<v8::Local<v8::Value>> promise,
-         base::WeakPtr<ElectronBrowserContext> weak_context,
-         std::string guid,
+         base::WeakPtr<ElectronBrowserContext> weak_context, std::string guid,
          download::DownloadItem* item,
          download::DownloadInterruptReason reason) {
         if (!item) {
           if (weak_context) {
-            if (auto* delegate =
-                    static_cast<ElectronDownloadManagerDelegate*>(
-                        weak_context->GetDownloadManagerDelegate())) {
+            if (auto* delegate = static_cast<ElectronDownloadManagerDelegate*>(
+                    weak_context->GetDownloadManagerDelegate())) {
               delegate->ClearPendingDownloadOptions(guid);
             }
           }
@@ -3657,16 +3655,15 @@ bool WebContents::ShowCertificateViewer() {
   // Defer modal presentation by one UI tick so the JS/IPC caller returns
   // cleanly before app-modal UI runs.
   content::GetUIThreadTaskRunner({})->PostTask(
-      FROM_HERE,
-      base::BindOnce(
-          [](base::WeakPtr<content::WebContents> weak_wc,
-             scoped_refptr<net::X509Certificate> cert) {
-            if (!weak_wc || weak_wc->IsBeingDestroyed())
-              return;
-            electron::ShowPlatformCertificateViewer(
-                cert.get(), weak_wc->GetTopLevelNativeWindow());
-          },
-          wc->GetWeakPtr(), std::move(info.certificate)));
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<content::WebContents> weak_wc,
+                        scoped_refptr<net::X509Certificate> cert) {
+                       if (!weak_wc || weak_wc->IsBeingDestroyed())
+                         return;
+                       electron::ShowPlatformCertificateViewer(
+                           cert.get(), weak_wc->GetTopLevelNativeWindow());
+                     },
+                     wc->GetWeakPtr(), std::move(info.certificate)));
   return true;
 #else
   return false;
@@ -3679,8 +3676,7 @@ v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
   v8::Local<v8::Promise> handle = promise.GetHandle();
 
   auto resolve_reason = [isolate](gin_helper::Promise<v8::Local<v8::Value>> p,
-                                  bool filled,
-                                  const std::string& reason) {
+                                  bool filled, const std::string& reason) {
     v8::HandleScope scope(isolate);
     v8::Local<v8::Context> ctx = p.GetContext();
     if (!ctx.IsEmpty()) {
