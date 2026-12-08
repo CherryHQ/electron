@@ -221,6 +221,20 @@ describe('cherry browser APIs contract (Phase 1 & Phase 2)', () => {
       expect(cancelPolicyCalls).toBe(1);
       expect(explicitCancelState).toBe('cancelled');
       expect(fs.existsSync(cancelSavePath)).toBe(false);
+
+      // Policy allow without overriding savePath must preserve overwrite disposition for item.setSavePath().
+      const itemAllowPath = path.join(tempDir, 'item-allow.txt');
+      ses.setDownloadPolicyHandler(async () => ({ action: 'allow' }));
+      win.webContents.downloadURL(`${baseUrl}/ok.txt`);
+      const itemAllowResult = await new Promise<{ state: string; disposition: string }>((resolve) => {
+        ses.once('will-download', (_e, item) => {
+          item.setSavePath(itemAllowPath);
+          item.once('done', (_ev, state) => {
+            resolve({ state, disposition: item.getTargetDisposition() });
+          });
+        });
+      });
+      expect(itemAllowResult).toEqual({ state: 'completed', disposition: 'overwrite' });
     } finally {
       ses.setDownloadPolicyHandler(null);
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -57,8 +57,18 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
 
   void HideAutofillPopup();
 
+  static bool ExtractLoginFieldsFromForm(
+      const autofill::FormData& form,
+      autofill::FieldRendererId trigger_field_id,
+      autofill::FieldRendererId* out_username_id,
+      autofill::FieldRendererId* out_password_id);
+
   bool FindLoginFields(autofill::FieldRendererId* out_username_id,
                        autofill::FieldRendererId* out_password_id) const;
+  bool FindLoginFieldsForForm(autofill::FormRendererId target_form_id,
+                              autofill::FieldRendererId target_field_id,
+                              autofill::FieldRendererId* out_username_id,
+                              autofill::FieldRendererId* out_password_id) const;
 
   // autofill::mojom::AutofillDriver:
   void DidEndTextFieldEditing() override;
@@ -88,9 +98,8 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
   void SelectControlSelectionChanged(
       const autofill::FormData& form,
       autofill::FieldRendererId field_id) override;
-  void SelectFieldOptionsDidChange(
-      const autofill::FormData& form,
-      autofill::FieldRendererId field_id) override;
+  void SelectFieldOptionsDidChange(const autofill::FormData& form,
+                                   autofill::FieldRendererId field_id) override;
   void CaretMovedInFormField(const autofill::FormData& form,
                              autofill::FieldRendererId field_id,
                              const gfx::Rect& caret_bounds) override;
@@ -113,10 +122,9 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
   const mojo::AssociatedRemote<autofill::mojom::AutofillAgent>&
   GetAutofillAgent();
   void ShowDatalistPopup(const autofill::FormFieldData& field);
-  void MaybeShowPasswordSuggestions(
-      const autofill::FormData& form,
-      const autofill::FormFieldData& field,
-      bool is_text_change);
+  void MaybeShowPasswordSuggestions(const autofill::FormData& form,
+                                    const autofill::FormFieldData& field,
+                                    bool is_text_change);
 
   raw_ptr<content::RenderFrameHost> const render_frame_host_;
 

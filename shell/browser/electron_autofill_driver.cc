@@ -60,8 +60,7 @@ bool ComputeRootPopupBounds(content::RenderFrameHost* rfh,
 
   content::RenderFrameHost* embedder_frame_host = nullptr;
   if (auto* embedder = web_contents ? web_contents->embedder() : nullptr;
-      embedder && embedder->web_contents() &&
-      web_contents->web_contents() &&
+      embedder && embedder->web_contents() && web_contents->web_contents() &&
       web_contents->web_contents()->GetPrimaryMainFrame()) {
     auto* embedder_view =
         embedder->web_contents()->GetPrimaryMainFrame()->GetView();
@@ -147,18 +146,100 @@ AutofillDriver::GetAutofillAgent() {
   return autofill_agent_;
 }
 
+// static
+bool AutofillDriver::ExtractLoginFieldsFromForm(
+    const autofill::FormData& form,
+    autofill::FieldRendererId trigger_field_id,
+    autofill::FieldRendererId* out_username_id,
+    autofill::FieldRendererId* out_password_id) {
+  const auto& fields = form.fields();
+  if (fields.empty())
+    return false;
+
+  if (!trigger_field_id.is_null()) {
+    for (size_t i = 0; i < fields.size(); ++i) {
+      if (fields[i].renderer_id() != trigger_field_id)
+        continue;
+      if (IsPasswordField(fields[i])) {
+        autofill::FieldRendererId candidate_user;
+        for (size_t j = i; j > 0; --j) {
+          if (IsUsernameCandidateField(fields[j - 1])) {
+            candidate_user = fields[j - 1].renderer_id();
+            break;
+          }
+        }
+        *out_username_id = candidate_user;
+        *out_password_id = fields[i].renderer_id();
+        return true;
+      }
+      if (IsUsernameCandidateField(fields[i])) {
+        for (size_t j = i + 1; j < fields.size(); ++j) {
+          if (IsPasswordField(fields[j])) {
+            *out_username_id = fields[i].renderer_id();
+            *out_password_id = fields[j].renderer_id();
+            return true;
+          }
+        }
+        for (const auto& field : fields) {
+          if (IsPasswordField(field)) {
+            *out_username_id = fields[i].renderer_id();
+            *out_password_id = field.renderer_id();
+            return true;
+          }
+        }
+        return false;
+      }
+      break;
+    }
+  }
+
+  autofill::FieldRendererId candidate_user;
+  for (const auto& field : fields) {
+    if (IsUsernameCandidateField(field)) {
+      candidate_user = field.renderer_id();
+    } else if (IsPasswordField(field)) {
+      *out_username_id = candidate_user;
+      *out_password_id = field.renderer_id();
+      return true;
+    }
+  }
+  return false;
+}
+
 bool AutofillDriver::FindLoginFields(
     autofill::FieldRendererId* out_username_id,
     autofill::FieldRendererId* out_password_id) const {
   for (auto it = cached_login_forms_.rbegin(); it != cached_login_forms_.rend();
        ++it) {
-    autofill::FieldRendererId candidate_user;
-    for (const auto& field : it->fields()) {
-      if (IsUsernameCandidateField(field)) {
-        candidate_user = field.renderer_id();
-      } else if (IsPasswordField(field)) {
-        *out_username_id = candidate_user;
-        *out_password_id = field.renderer_id();
+    if (ExtractLoginFieldsFromForm(*it, autofill::FieldRendererId(),
+                                   out_username_id, out_password_id)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool AutofillDriver::FindLoginFieldsForForm(
+    autofill::FormRendererId target_form_id,
+    autofill::FieldRendererId target_field_id,
+    autofill::FieldRendererId* out_username_id,
+    autofill::FieldRendererId* out_password_id) const {
+  if (!target_form_id.is_null()) {
+    for (auto it = cached_login_forms_.rbegin();
+         it != cached_login_forms_.rend(); ++it) {
+      if (it->renderer_id() == target_form_id &&
+          ExtractLoginFieldsFromForm(*it, target_field_id, out_username_id,
+                                     out_password_id)) {
+        return true;
+      }
+    }
+  }
+  if (!target_field_id.is_null()) {
+    for (auto it = cached_login_forms_.rbegin();
+         it != cached_login_forms_.rend(); ++it) {
+      if (FindFieldById(*it, target_field_id) &&
+          ExtractLoginFieldsFromForm(*it, target_field_id, out_username_id,
+                                     out_password_id)) {
         return true;
       }
     }
@@ -273,8 +354,8 @@ void AutofillDriver::HidePopup() {
   HideAutofillPopup();
 }
 
-void AutofillDriver::SuppressAutomaticRefills(
-    const autofill::FillId& fill_id) {}
+void AutofillDriver::SuppressAutomaticRefills(const autofill::FillId& fill_id) {
+}
 
 void AutofillDriver::RequestRefill(const autofill::FillId& fill_id) {}
 

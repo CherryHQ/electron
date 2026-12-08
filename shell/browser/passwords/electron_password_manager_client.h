@@ -74,10 +74,10 @@ class ElectronPasswordManagerClient final
   // Verifies frame liveliness, active lifecycle, enabled non-OTR store,
   // non-DANGEROUS security state (all schemes), trustworthy origin, and
   // same-site trustworthy ancestor chain.
-  bool IsFrameEligibleForPasswordAutofill(content::RenderFrameHost* rfh,
-                                          std::string* out_origin,
-                                          std::string* out_reason = nullptr)
-      const;
+  bool IsFrameEligibleForPasswordAutofill(
+      content::RenderFrameHost* rfh,
+      std::string* out_origin,
+      std::string* out_reason = nullptr) const;
 
   void ShowPasswordSuggestionsForField(content::RenderFrameHost* rfh,
                                        const autofill::FormData& form,
@@ -216,12 +216,20 @@ class ElectronPasswordManagerClient final
                                 std::string* out_reason = nullptr) const;
   bool ResolveLoginFieldsForFrame(
       content::RenderFrameHost* rfh,
+      autofill::FormRendererId target_form_id,
+      autofill::FieldRendererId target_field_id,
+      autofill::FieldRendererId fallback_username_id,
+      autofill::FieldRendererId fallback_password_id,
       autofill::FieldRendererId* out_username_id,
       autofill::FieldRendererId* out_password_id);
   void FillCredentialIntoVerifiedFrame(
       content::WeakDocumentPtr weak_doc,
       content::FrameTreeNodeId ftn_id,
       std::string expected_origin,
+      autofill::FormRendererId target_form_id,
+      autofill::FieldRendererId target_field_id,
+      autofill::FieldRendererId fallback_username_id,
+      autofill::FieldRendererId fallback_password_id,
       std::string credential_id,
       std::string username,
       std::string password,
@@ -231,7 +239,8 @@ class ElectronPasswordManagerClient final
   password_manager::PasswordFeatureManagerImpl password_feature_manager_;
   ElectronCredentialsFilter credentials_filter_;
   metrics::ProfileMetricsService profile_metrics_service_;
-  password_manager::UndoPasswordChangeController undo_password_change_controller_;
+  password_manager::UndoPasswordChangeController
+      undo_password_change_controller_;
   raw_ptr<v8::Isolate> observed_isolate_ = nullptr;
   bool isolate_disposed_ = false;
 
