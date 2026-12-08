@@ -44,17 +44,22 @@ describe('cherry browser APIs contract (Phase 1 & Phase 2)', () => {
       expect.arrayContaining([
         'getSecurityState',
         'showCertificateViewer',
-        'download'
+        'download',
+        'fillSavedCredential'
       ])
     );
     expect(webContentsEntry?.instanceEvents?.map((e) => e.name)).toEqual(
-      expect.arrayContaining(['security-state-changed'])
+      expect.arrayContaining([
+        'security-state-changed',
+        'password-save-prompt',
+        'autofill-suggestions'
+      ])
     );
     expect(sessionEntry?.instanceMethods?.map((m) => m.name)).toEqual(
       expect.arrayContaining(['setNavigationSafetyHandler', 'setDownloadPolicyHandler'])
     );
     expect(sessionEntry?.instanceProperties?.map((p) => p.name)).toEqual(
-      expect.arrayContaining(['downloads', 'history'])
+      expect.arrayContaining(['downloads', 'history', 'passwords'])
     );
     expect(downloadItemEntry?.instanceMethods?.map((m) => m.name)).toEqual(
       expect.arrayContaining([
@@ -83,6 +88,32 @@ describe('cherry browser APIs contract (Phase 1 & Phase 2)', () => {
     );
     expect(sessionHistoryEntry?.instanceEvents?.map((e) => e.name)).toEqual(
       expect.arrayContaining(['visited', 'visit-removed'])
+    );
+    const extensionsEntry = byName.get('Extensions');
+    expect(extensionsEntry?.instanceMethods?.map((m) => m.name)).toEqual(
+      expect.arrayContaining([
+        'installCrx',
+        'setExtensionEnabled',
+        'isExtensionEnabled',
+        'getPermissions',
+        'setBrowserDelegate',
+        'registerTab',
+        'unregisterTab',
+        'getActionState',
+        'triggerAction'
+      ])
+    );
+    const sessionPasswordsEntry = byName.get('SessionPasswords');
+    expect(sessionPasswordsEntry?.instanceMethods?.map((m) => m.name)).toEqual(
+      expect.arrayContaining([
+        'enable',
+        'listSummaries',
+        'getSecret',
+        'save',
+        'remove',
+        'importEntries',
+        'generatePassword'
+      ])
     );
   });
 

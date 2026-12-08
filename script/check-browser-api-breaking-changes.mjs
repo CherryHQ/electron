@@ -11,13 +11,20 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 
 const CHERRY_CLASS_SURFACES = new Map([
-  ['WebContents', { methods: ['getSecurityState', 'download'], events: ['security-state-changed'], properties: [] }],
+  [
+    'WebContents',
+    {
+      methods: ['getSecurityState', 'showCertificateViewer', 'download', 'fillSavedCredential'],
+      events: ['security-state-changed', 'password-save-prompt', 'autofill-suggestions'],
+      properties: []
+    }
+  ],
   [
     'Session',
     {
       methods: ['setNavigationSafetyHandler', 'setDownloadPolicyHandler'],
       events: [],
-      properties: ['downloads', 'history']
+      properties: ['downloads', 'history', 'passwords']
     }
   ],
   [
@@ -43,6 +50,32 @@ const CHERRY_CLASS_SURFACES = new Map([
       events: ['visited', 'visit-removed'],
       properties: []
     }
+  ],
+  [
+    'SessionPasswords',
+    {
+      methods: ['enable', 'listSummaries', 'getSecret', 'save', 'remove', 'importEntries', 'generatePassword'],
+      events: [],
+      properties: []
+    }
+  ],
+  [
+    'Extensions',
+    {
+      methods: [
+        'installCrx',
+        'setExtensionEnabled',
+        'isExtensionEnabled',
+        'getPermissions',
+        'setBrowserDelegate',
+        'registerTab',
+        'unregisterTab',
+        'getActionState',
+        'triggerAction'
+      ],
+      events: [],
+      properties: []
+    }
   ]
 ]);
 
@@ -54,7 +87,16 @@ const CHERRY_STRUCTURES = new Set([
   'DownloadPolicyDecision',
   'WebContentsDownloadOptions',
   'HistoryItem',
-  'HistoryVisit'
+  'HistoryVisit',
+  'ExtensionActionState',
+  'ExtensionTabMeta',
+  'ExtensionBrowserDelegate',
+  'ExtensionPermissions',
+  'CredentialSummary',
+  'CredentialSecret',
+  'PasswordSavePrompt',
+  'AutofillSuggestionRequest',
+  'FillCredentialResult'
 ]);
 
 function parseArgs(argv) {

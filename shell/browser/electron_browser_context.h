@@ -23,8 +23,6 @@
 #include "services/network/public/mojom/ssl_config.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
-#include "v8/include/v8-local-handle.h"
-#include "v8/include/v8-value.h"
 
 class PrefService;
 class ValueMapPrefStore;
@@ -49,7 +47,9 @@ class SpecialStoragePolicy;
 namespace electron {
 
 namespace browser_apis {
+struct DownloadPolicyDecision;
 struct DownloadPolicyDetails;
+struct NavigationSafetyDecision;
 struct NavigationSafetyDetails;
 }  // namespace browser_apis
 
@@ -68,10 +68,16 @@ using DisplayMediaResponseCallbackJs =
 using DisplayMediaRequestHandler =
     base::RepeatingCallback<void(const content::MediaStreamRequest&,
                                  DisplayMediaResponseCallbackJs)>;
-using NavigationSafetyHandler = base::RepeatingCallback<v8::Local<v8::Value>(
-    const browser_apis::NavigationSafetyDetails&)>;
-using DownloadPolicyHandler = base::RepeatingCallback<v8::Local<v8::Value>(
-    const browser_apis::DownloadPolicyDetails&)>;
+using NavigationSafetyCallback =
+    base::OnceCallback<void(std::optional<browser_apis::NavigationSafetyDecision>)>;
+using NavigationSafetyHandler = base::RepeatingCallback<void(
+    const browser_apis::NavigationSafetyDetails&,
+    NavigationSafetyCallback)>;
+using DownloadPolicyCallback =
+    base::OnceCallback<void(std::optional<browser_apis::DownloadPolicyDecision>)>;
+using DownloadPolicyHandler = base::RepeatingCallback<void(
+    const browser_apis::DownloadPolicyDetails&,
+    DownloadPolicyCallback)>;
 class ElectronBrowserContext : public content::BrowserContext {
  public:
   // disable copy

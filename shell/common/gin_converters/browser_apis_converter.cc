@@ -4,12 +4,15 @@
 
 #include "shell/common/gin_converters/browser_apis_converter.h"
 
-#include "gin/dictionary.h"
+#include <cmath>
+#include <limits>
+
 #include "net/cert/x509_certificate.h"
 #include "shell/common/gin_converters/file_path_converter.h"
 #include "shell/common/gin_converters/gurl_converter.h"
 #include "shell/common/gin_converters/net_converter.h"
 #include "shell/common/gin_converters/std_converter.h"
+#include "shell/common/gin_helper/dictionary.h"
 
 namespace electron::browser_apis {
 
@@ -270,7 +273,7 @@ v8::Local<v8::Value> Converter<download::DownloadItem::TargetDisposition>::ToV8(
 v8::Local<v8::Value> Converter<electron::browser_apis::SecurityStateInfo>::ToV8(
     v8::Isolate* isolate,
     const electron::browser_apis::SecurityStateInfo& val) {
-  auto dict = gin::Dictionary::CreateEmpty(isolate);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("level", val.level);
   dict.Set("schemeIsCryptographic", val.scheme_is_cryptographic);
   dict.Set("certStatus", val.cert_status);
@@ -286,7 +289,7 @@ v8::Local<v8::Value>
 Converter<electron::browser_apis::NavigationSafetyDetails>::ToV8(
     v8::Isolate* isolate,
     const electron::browser_apis::NavigationSafetyDetails& val) {
-  auto dict = gin::Dictionary::CreateEmpty(isolate);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("url", val.url);
   dict.Set("redirectChain", val.redirect_chain);
   dict.Set("webContentsId", val.web_contents_id);
@@ -300,7 +303,7 @@ bool Converter<electron::browser_apis::NavigationSafetyDecision>::FromV8(
     v8::Isolate* isolate,
     v8::Local<v8::Value> val,
     electron::browser_apis::NavigationSafetyDecision* out) {
-  gin::Dictionary dict(nullptr);
+  gin_helper::Dictionary dict;
   if (!ConvertFromV8(isolate, val, &dict))
     return false;
   if (!dict.Get("action", &out->action))
@@ -317,7 +320,7 @@ v8::Local<v8::Value>
 Converter<electron::browser_apis::DownloadPolicyDetails>::ToV8(
     v8::Isolate* isolate,
     const electron::browser_apis::DownloadPolicyDetails& val) {
-  auto dict = gin::Dictionary::CreateEmpty(isolate);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("guid", val.guid);
   dict.Set("url", val.url);
   dict.Set("urlChain", val.url_chain);
@@ -335,7 +338,7 @@ bool Converter<electron::browser_apis::DownloadPolicyDecision>::FromV8(
     v8::Isolate* isolate,
     v8::Local<v8::Value> val,
     electron::browser_apis::DownloadPolicyDecision* out) {
-  gin::Dictionary dict(nullptr);
+  gin_helper::Dictionary dict;
   if (!ConvertFromV8(isolate, val, &dict))
     return false;
   if (!dict.Get("action", &out->action))
@@ -344,15 +347,32 @@ bool Converter<electron::browser_apis::DownloadPolicyDecision>::FromV8(
       out->action != "cancel") {
     return false;
   }
-  base::FilePath save_path;
-  if (dict.Get("savePath", &save_path) && !save_path.empty())
-    out->save_path = save_path;
-  base::FilePath default_path;
-  if (dict.Get("defaultPath", &default_path) && !default_path.empty())
-    out->default_path = default_path;
-  int64_t max_bytes = 0;
-  if (dict.Get("maxBytes", &max_bytes) && max_bytes > 0)
-    out->max_bytes = max_bytes;
+  if (dict.Has("savePath")) {
+    base::FilePath save_path;
+    if (!dict.Get("savePath", &save_path) || save_path.empty() ||
+        !save_path.IsAbsolute() || save_path.ReferencesParent()) {
+      return false;
+    }
+    out->save_path = std::move(save_path);
+  }
+  if (dict.Has("defaultPath")) {
+    base::FilePath default_path;
+    if (!dict.Get("defaultPath", &default_path) || default_path.empty() ||
+        default_path.ReferencesParent()) {
+      return false;
+    }
+    out->default_path = std::move(default_path);
+  }
+  if (dict.Has("maxBytes")) {
+    double max_bytes_double = 0;
+    if (!dict.Get("maxBytes", &max_bytes_double) ||
+        !std::isfinite(max_bytes_double) || max_bytes_double <= 0 ||
+        max_bytes_double >
+            static_cast<double>(std::numeric_limits<int64_t>::max())) {
+      return false;
+    }
+    out->max_bytes = static_cast<int64_t>(max_bytes_double);
+  }
   std::string reason;
   if (dict.Get("reason", &reason) && !reason.empty())
     out->reason = reason;
@@ -362,7 +382,7 @@ bool Converter<electron::browser_apis::DownloadPolicyDecision>::FromV8(
 v8::Local<v8::Value> Converter<electron::browser_apis::HistoryItemInfo>::ToV8(
     v8::Isolate* isolate,
     const electron::browser_apis::HistoryItemInfo& val) {
-  auto dict = gin::Dictionary::CreateEmpty(isolate);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("id", val.id);
   dict.Set("url", val.url);
   dict.Set("title", val.title);
@@ -375,7 +395,7 @@ v8::Local<v8::Value> Converter<electron::browser_apis::HistoryItemInfo>::ToV8(
 v8::Local<v8::Value> Converter<electron::browser_apis::HistoryVisitInfo>::ToV8(
     v8::Isolate* isolate,
     const electron::browser_apis::HistoryVisitInfo& val) {
-  auto dict = gin::Dictionary::CreateEmpty(isolate);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("visitId", val.visit_id);
   dict.Set("visitTime", val.visit_time);
   dict.Set("transition", val.transition);
@@ -390,16 +410,28 @@ bool Converter<electron::browser_apis::HistoryQueryOptions>::FromV8(
     electron::browser_apis::HistoryQueryOptions* out) {
   if (val->IsUndefined() || val->IsNull())
     return true;
-  gin::Dictionary dict(nullptr);
+  gin_helper::Dictionary dict;
   if (!ConvertFromV8(isolate, val, &dict))
     return false;
   dict.Get("text", &out->text);
-  double start_ms = 0;
-  if (dict.Get("startTime", &start_ms) && start_ms >= 0)
+  if (dict.Has("startTime")) {
+    double start_ms = 0;
+    if (!dict.Get("startTime", &start_ms) || !std::isfinite(start_ms) ||
+        start_ms < 0) {
+      return false;
+    }
     out->start_time = base::Time::FromMillisecondsSinceUnixEpoch(start_ms);
-  double end_ms = 0;
-  if (dict.Get("endTime", &end_ms) && end_ms >= 0)
+  }
+  if (dict.Has("endTime")) {
+    double end_ms = 0;
+    if (!dict.Get("endTime", &end_ms) || !std::isfinite(end_ms) ||
+        end_ms < 0) {
+      return false;
+    }
     out->end_time = base::Time::FromMillisecondsSinceUnixEpoch(end_ms);
+  }
+  if (out->start_time && out->end_time && *out->start_time > *out->end_time)
+    return false;
   int max_results = 100;
   if (dict.Get("maxResults", &max_results) && max_results > 0)
     out->max_results = max_results;
@@ -410,15 +442,20 @@ bool Converter<electron::browser_apis::HistoryAddUrlOptions>::FromV8(
     v8::Isolate* isolate,
     v8::Local<v8::Value> val,
     electron::browser_apis::HistoryAddUrlOptions* out) {
-  gin::Dictionary dict(nullptr);
+  gin_helper::Dictionary dict;
   if (!ConvertFromV8(isolate, val, &dict))
     return false;
   if (!dict.Get("url", &out->url) || !out->url.is_valid())
     return false;
   dict.Get("title", &out->title);
-  double visit_ms = 0;
-  if (dict.Get("visitTime", &visit_ms) && visit_ms >= 0)
+  if (dict.Has("visitTime")) {
+    double visit_ms = 0;
+    if (!dict.Get("visitTime", &visit_ms) || !std::isfinite(visit_ms) ||
+        visit_ms < 0) {
+      return false;
+    }
     out->visit_time = base::Time::FromMillisecondsSinceUnixEpoch(visit_ms);
+  }
   std::string transition;
   if (dict.Get("transition", &transition) && !transition.empty())
     out->transition = std::move(transition);
@@ -429,7 +466,7 @@ v8::Local<v8::Value>
 Converter<electron::browser_apis::HistoryVisitRemovedInfo>::ToV8(
     v8::Isolate* isolate,
     const electron::browser_apis::HistoryVisitRemovedInfo& val) {
-  auto dict = gin::Dictionary::CreateEmpty(isolate);
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("allHistory", val.all_history);
   dict.Set("urls", val.urls);
   return ConvertToV8(isolate, dict);

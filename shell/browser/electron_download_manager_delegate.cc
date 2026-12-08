@@ -24,7 +24,6 @@
 #include "shell/browser/api/electron_api_download_item.h"
 #include "shell/browser/api/electron_api_session_downloads.h"
 #include "shell/browser/api/electron_api_web_contents.h"
-#include "shell/browser/async_decision_helper.h"
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/native_window.h"
@@ -49,6 +48,18 @@
 namespace electron {
 
 namespace {
+
+// Reject relative segments and symlink targets before writing downloads.
+bool IsSafeDownloadSavePath(const base::FilePath& path) {
+  if (path.empty() || !path.IsAbsolute() || path.ReferencesParent())
+    return false;
+  ScopedAllowBlockingForElectron allow_blocking;
+  return !base::IsLink(path);
+}
+
+base::FilePath MakeIntermediateDownloadPath(const base::FilePath& save_path) {
+  return save_path.AddExtensionASCII(".crdownload");
+}
 
 // Generate default file path to save the download.
 base::FilePath CreateDownloadPath(const GURL& url,
@@ -219,6 +230,21 @@ void ElectronDownloadManagerDelegate::GetItemSaveDialogOptions(
     *options = download->GetSaveDialogOptions();
 }
 
+void ElectronDownloadManagerDelegate::RegisterPendingDownloadOptions(
+    const std::string& guid,
+    PendingDownloadOptions options) {
+  if (guid.empty())
+    return;
+  if (pending_options_.size() >= 1024)
+    pending_options_.clear();
+  pending_options_[guid] = std::move(options);
+}
+
+void ElectronDownloadManagerDelegate::ClearPendingDownloadOptions(
+    const std::string& guid) {
+  pending_options_.erase(guid);
+}
+
 void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
     const std::string& download_guid,
     download::DownloadTargetCallback callback,
@@ -253,10 +279,8 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
       details.danger_type = item->GetDangerType();
       details.insecure_status = item->GetInsecureDownloadStatus();
 
-      browser_apis::InvokeAsyncDecisionHandler<
-          browser_apis::DownloadPolicyDetails,
-          browser_apis::DownloadPolicyDecision>(
-          browser_context->GetDownloadPolicyHandler(), details,
+      browser_context->GetDownloadPolicyHandler().Run(
+          details,
           base::BindOnce(
               &ElectronDownloadManagerDelegate::OnDownloadPolicyDecision,
               weak_ptr_factory_.GetWeakPtr(), download_guid, default_path,
@@ -348,6 +372,8 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
   }
 
   if (decision && decision->action == "prompt") {
+    if (decision->max_bytes && *decision->max_bytes > 0)
+      api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
     ShowSaveDialogForDownload(
         download_guid,
         decision->default_path.value_or(default_path),
@@ -356,7 +382,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
   }
 
   if (decision && decision->action == "allow" && decision->save_path &&
-      !decision->save_path->empty()) {
+      IsSafeDownloadSavePath(*decision->save_path)) {
     base::FilePath save_path = *decision->save_path;
     if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
       api_download->SetSavePath(save_path);
@@ -365,7 +391,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
 
     download::DownloadTargetInfo target_info;
     target_info.target_path = save_path;
-    target_info.intermediate_path = std::move(save_path);
+    target_info.intermediate_path = MakeIntermediateDownloadPath(save_path);
     target_info.target_disposition =
         download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
     target_info.insecure_download_status = item->GetInsecureDownloadStatus();
@@ -422,6 +448,7 @@ void ElectronDownloadManagerDelegate::OnDownloadSaveDialogDone(
 }
 
 void ElectronDownloadManagerDelegate::Shutdown() {
+  pending_options_.clear();
   weak_ptr_factory_.InvalidateWeakPtrs();
   download_manager_ = nullptr;
 }
@@ -430,6 +457,44 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
     download::DownloadItem* download,
     download::DownloadTargetCallback* callback) {
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+
+  std::optional<PendingDownloadOptions> pending;
+  if (auto it = pending_options_.find(download->GetGuid());
+      it != pending_options_.end()) {
+    pending = std::move(it->second);
+    pending_options_.erase(it);
+  }
+
+  if (pending && pending->max_bytes > 0)
+    api::AttachDownloadMaxBytesLimit(download, pending->max_bytes);
+
+  if (pending && !pending->save_path.empty()) {
+    if (!IsSafeDownloadSavePath(pending->save_path)) {
+      download->Cancel(/*user_cancel=*/false);
+      download::DownloadTargetInfo canceled;
+      canceled.interrupt_reason =
+          download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+      std::move(*callback).Run(std::move(canceled));
+      return true;
+    }
+    if (pending->prompt) {
+      ShowSaveDialogForDownload(download->GetGuid(), pending->save_path,
+                                std::move(*callback));
+      return true;
+    }
+    if (auto* api_download = api::DownloadItem::FromDownloadItem(download))
+      api_download->SetSavePath(pending->save_path);
+    download::DownloadTargetInfo target_info;
+    target_info.target_path = pending->save_path;
+    target_info.intermediate_path =
+        MakeIntermediateDownloadPath(pending->save_path);
+    target_info.target_disposition =
+        download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
+    target_info.insecure_download_status =
+        download->GetInsecureDownloadStatus();
+    std::move(*callback).Run(std::move(target_info));
+    return true;
+  }
 
   if (!download->GetForcedFilePath().empty()) {
     download::DownloadTargetInfo target_info;

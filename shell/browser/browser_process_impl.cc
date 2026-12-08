@@ -35,6 +35,7 @@
 #include "content/public/browser/child_process_security_policy.h"
 #include "content/public/browser/network_quality_observer_factory.h"
 #include "content/public/browser/network_service_instance.h"
+#include "electron/buildflags/buildflags.h"
 #include "extensions/common/constants.h"
 #include "net/proxy_resolution/proxy_config.h"
 #include "net/proxy_resolution/proxy_config_service.h"
@@ -49,6 +50,10 @@
 
 #if BUILDFLAG(ENABLE_PRINTING)
 #include "chrome/browser/printing/print_job_manager.h"
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/password_manager/core/browser/password_manager.h"
 #endif
 
 #if BUILDFLAG(IS_LINUX)
@@ -156,6 +161,10 @@ void BrowserProcessImpl::PostEarlyInitialization() {
 #endif
 
   pref_registry->RegisterDictionaryPref(electron::kWindowStates);
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  password_manager::PasswordManager::RegisterLocalPrefs(pref_registry.get());
+#endif
 
   in_memory_pref_store_ = base::MakeRefCounted<ValueMapPrefStore>();
   ApplyProxyModeFromCommandLine(in_memory_pref_store());

@@ -11,12 +11,14 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/bind_post_task.h"
 #include "base/time/time.h"
+#include "components/history/core/browser/history_db_task.h"
 #include "components/history/core/browser/history_types.h"
 #include "components/history/core/browser/url_row.h"
-#include "components/visitedlink/browser/partitioned_visitedlink_writer.h"
 #include "content/public/browser/web_contents.h"
 #include "gin/arguments.h"
 #include "gin/object_template_builder.h"
@@ -36,6 +38,26 @@
 namespace electron::api {
 
 namespace {
+
+class ResolveAfterDBTask final : public history::HistoryDBTask {
+ public:
+  explicit ResolveAfterDBTask(base::OnceClosure done_cb)
+      : done_cb_(std::move(done_cb)) {}
+  ~ResolveAfterDBTask() override = default;
+
+  bool RunOnDBThread(history::HistoryBackend* /*backend*/,
+                     history::HistoryDatabase* /*db*/) override {
+    return true;
+  }
+
+  void DoneRunOnMainThread() override {
+    if (done_cb_)
+      std::move(done_cb_).Run();
+  }
+
+ private:
+  base::OnceClosure done_cb_;
+};
 
 browser_apis::HistoryItemInfo ToHistoryItemInfo(const history::URLRow& row) {
   browser_apis::HistoryItemInfo item;
@@ -84,7 +106,8 @@ SessionHistory* SessionHistory::Create(
 }
 
 SessionHistory::SessionHistory(ElectronBrowserContext* browser_context)
-    : browser_context_(browser_context) {}
+    : browser_context_(browser_context ? browser_context->GetWeakPtr()
+                                       : nullptr) {}
 
 SessionHistory::~SessionHistory() {
   observation_.Reset();
@@ -117,10 +140,9 @@ history::HistoryService* SessionHistory::EnsureHistoryService() {
       !browser_context_->IsHistoryEnabled()) {
     return nullptr;
   }
-  auto* history_service = history_api::ElectronHistoryServiceFactory::GetForBrowserContext(
-      browser_context_, /*create=*/true);
-  history_api::ElectronVisitedLinkServiceFactory::GetForBrowserContext(
-      browser_context_, /*create=*/true);
+  auto* history_service =
+      history_api::ElectronHistoryServiceFactory::GetForBrowserContext(
+          browser_context_.get(), /*create=*/true);
   if (history_service && !observation_.IsObservingSource(history_service))
     observation_.Observe(history_service);
   return history_service;
@@ -140,11 +162,14 @@ void SessionHistory::Enable(gin::Arguments* args) {
 
   for (auto* wc : WebContents::GetWebContentsList()) {
     if (!wc || !wc->web_contents() ||
-        wc->web_contents()->GetBrowserContext() != browser_context_) {
+        wc->web_contents()->GetBrowserContext() != browser_context_.get()) {
       continue;
     }
-    if (wc->is_guest() && !record_webviews)
+    if (wc->is_guest() && !record_webviews) {
+      wc->web_contents()->RemoveUserData(
+          history_api::ElectronHistoryTabHelper::UserDataKey());
       continue;
+    }
     history_api::ElectronHistoryTabHelper::CreateForWebContents(
         wc->web_contents());
   }
@@ -161,6 +186,16 @@ v8::Local<v8::Promise> SessionHistory::Query(v8::Isolate* isolate,
   if (args->GetNext(&options_val) &&
       !gin::ConvertFromV8(isolate, options_val, &parsed)) {
     promise.RejectWithErrorMessage("Invalid history query options");
+    return handle;
+  }
+
+  if (parsed.text.size() > 2048) {
+    promise.RejectWithErrorMessage("History query text too long");
+    return handle;
+  }
+  if (parsed.start_time && parsed.end_time &&
+      *parsed.start_time > *parsed.end_time) {
+    promise.RejectWithErrorMessage("Invalid history query time range");
     return handle;
   }
 
@@ -201,6 +236,11 @@ v8::Local<v8::Promise> SessionHistory::Autocomplete(v8::Isolate* isolate,
   gin_helper::Promise<std::vector<browser_apis::HistoryItemInfo>> promise(
       isolate);
   v8::Local<v8::Promise> handle = promise.GetHandle();
+
+  if (prefix.size() > 1024) {
+    promise.RejectWithErrorMessage("Autocomplete prefix too long");
+    return handle;
+  }
 
   int max_results = 10;
   args->GetNext(&max_results);
@@ -319,23 +359,28 @@ v8::Local<v8::Promise> SessionHistory::AddUrl(v8::Isolate* isolate,
   }
 
   const base::Time visit_time = parsed.visit_time.value_or(base::Time::Now());
-  history_service->AddPage(
-      parsed.url, visit_time, /*context_id=*/0, 0, GURL(),
+  history::HistoryAddPageArgs add_args(
+      parsed.url, visit_time, /*context_id=*/0, 0, std::nullopt, GURL(),
       history::RedirectList(),
       browser_apis::StringToPageTransition(parsed.transition),
-      history::SOURCE_EXTENSION, history::VisitResponseCodeCategory::kNot404,
-      /*did_replace_entry=*/false);
+      /*hidden=*/false, history::SOURCE_EXTENSION,
+      history::VisitResponseCodeCategory::kNot404,
+      /*did_replace_entry=*/false,
+      /*consider_for_ntp_most_visited=*/true,
+      history::VisitContextEphemerality::kNotEphemeral,
+      !parsed.title.empty() ? std::optional<std::u16string>(parsed.title)
+                            : std::nullopt,
+      parsed.url, parsed.url);
+  history_service->AddPage(add_args);
   if (!parsed.title.empty())
     history_service->SetPageTitle(parsed.url, parsed.title);
 
-  if (auto* visited_service =
-          history_api::ElectronVisitedLinkServiceFactory::GetForBrowserContext(
-              browser_context_, false)) {
-    if (visited_service->writer())
-      visited_service->writer()->AddPseudoPartitionedVisitedLink(parsed.url);
-  }
-
-  promise.Resolve();
+  history_service->ScheduleDBTask(
+      FROM_HERE,
+      std::make_unique<ResolveAfterDBTask>(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&gin_helper::Promise<void>::ResolvePromise,
+                         std::move(promise)))),
+      &task_tracker_);
   return handle;
 }
 
@@ -351,7 +396,12 @@ v8::Local<v8::Promise> SessionHistory::DeleteUrl(v8::Isolate* isolate,
   }
 
   history_service->DeleteURLs({url});
-  promise.Resolve();
+  history_service->ScheduleDBTask(
+      FROM_HERE,
+      std::make_unique<ResolveAfterDBTask>(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&gin_helper::Promise<void>::ResolvePromise,
+                         std::move(promise)))),
+      &task_tracker_);
   return handle;
 }
 
@@ -360,6 +410,12 @@ v8::Local<v8::Promise> SessionHistory::DeleteRange(v8::Isolate* isolate,
                                                    double end_time_ms) {
   gin_helper::Promise<void> promise(isolate);
   v8::Local<v8::Promise> handle = promise.GetHandle();
+
+  if (!std::isfinite(start_time_ms) || !std::isfinite(end_time_ms) ||
+      start_time_ms > end_time_ms) {
+    promise.RejectWithErrorMessage("Invalid history time range");
+    return handle;
+  }
 
   auto* history_service = EnsureHistoryService();
   if (!history_service) {
@@ -410,23 +466,6 @@ void SessionHistory::OnURLVisited(
 void SessionHistory::OnHistoryDeletions(
     history::HistoryService* history_service,
     const history::DeletionInfo& deletion_info) {
-  if (auto* visited_service =
-          history_api::ElectronVisitedLinkServiceFactory::GetForBrowserContext(
-              browser_context_, false)) {
-    if (auto* writer = visited_service->writer()) {
-      if (deletion_info.IsAllHistory()) {
-        writer->DeleteAllVisitedLinks();
-      } else {
-        std::vector<GURL> deleted_urls;
-        deleted_urls.reserve(deletion_info.deleted_rows().size());
-        for (const auto& row : deletion_info.deleted_rows())
-          deleted_urls.push_back(row.url());
-        if (!deleted_urls.empty())
-          writer->DeletePseudoPartitionedVisitedLinks(deleted_urls);
-      }
-    }
-  }
-
   browser_apis::HistoryVisitRemovedInfo info;
   info.all_history = deletion_info.IsAllHistory();
   if (!info.all_history) {

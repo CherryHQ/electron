@@ -90,6 +90,8 @@ DownloadItem::DownloadItem(v8::Isolate* isolate, download::DownloadItem* item)
   download_item_->AddObserver(this);
   download_item_->SetUserData(kElectronApiDownloadItemKey,
                               std::make_unique<UserDataLink>(this));
+  if (download_item_->IsDone())
+    keep_alive_.Clear();
 }
 
 DownloadItem::~DownloadItem() {

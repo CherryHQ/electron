@@ -221,6 +221,8 @@ class WebContents final : public ExclusiveAccessContext,
   v8::Local<v8::Promise> Download(gin::Arguments* args);
   browser_apis::SecurityStateInfo GetSecurityState() const;
   bool ShowCertificateViewer();
+  v8::Local<v8::Promise> FillSavedCredential(v8::Isolate* isolate,
+                                             gin::Arguments* args);
   GURL GetURL() const;
   std::u16string GetTitle() const;
   bool IsLoading() const;

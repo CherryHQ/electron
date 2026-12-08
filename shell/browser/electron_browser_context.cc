@@ -92,9 +92,15 @@
 #endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
 
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) || \
-    BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+    BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
+    BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/user_prefs/user_prefs.h"
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/password_manager/core/browser/password_manager.h"
+#include "components/password_manager/core/common/password_manager_pref_names.h"
 #endif
 
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
@@ -455,7 +461,8 @@ void ElectronBrowserContext::InitPrefs() {
 #endif
 
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) || \
-    BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+    BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
+    BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   auto registry = base::MakeRefCounted<user_prefs::PrefRegistrySyncable>();
 #else
   auto registry = base::MakeRefCounted<PrefRegistrySimple>();
@@ -479,16 +486,27 @@ void ElectronBrowserContext::InitPrefs() {
   extensions::PermissionsManager::RegisterProfilePrefs(registry.get());
 #endif
 
-#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
+    BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   BrowserContextDependencyManager::GetInstance()
       ->RegisterProfilePrefsForServices(registry.get());
+#endif
 
+#if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   language::LanguagePrefs::RegisterProfilePrefs(registry.get());
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  password_manager::PasswordManager::RegisterProfilePrefs(registry.get());
+  registry->SetDefaultPrefValue(
+      password_manager::prefs::kPasswordLeakDetectionEnabled,
+      base::Value(false));
 #endif
 
   prefs_ = prefs_factory.Create(registry.get());
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) || \
-    BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
+    BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
+    BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   user_prefs::UserPrefs::Set(this, prefs_.get());
 #endif
 

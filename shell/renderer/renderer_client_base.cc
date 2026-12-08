@@ -36,7 +36,13 @@
 #include "shell/renderer/browser_exposed_renderer_interfaces.h"
 #include "shell/renderer/content_settings_observer.h"
 #include "shell/renderer/electron_api_service_impl.h"
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/autofill/content/renderer/autofill_agent.h"
+#include "components/autofill/content/renderer/password_autofill_agent.h"
+#include "components/autofill/content/renderer/password_generation_agent.h"
+#else
 #include "shell/renderer/electron_autofill_agent.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "shell/renderer/oom_stack_trace.h"
 #include "shell/renderer/security_warnings.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
@@ -64,9 +70,8 @@
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/visitedlink/common/visitedlink_common.h"
 #include "components/visitedlink/renderer/visitedlink_reader.h"
-#endif  // BUILDFLAG(ENABLE_PDF_VIEWER)
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 #if BUILDFLAG(IS_WIN)
 #include <shlobj.h>
@@ -300,7 +305,6 @@ void RendererClientBase::RenderThreadStarted() {
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   visited_link_reader_ = std::make_unique<visitedlink::VisitedLinkReader>();
-  visited_link_reader_->SetIsPseudoPartitioned(true);
 #endif
 
   blink::WebCustomElement::AddEmbedderCustomElementName("webview");
@@ -371,10 +375,18 @@ void RendererClientBase::SetPendingCreateNewWindowStartupData(
 
 void RendererClientBase::RenderFrameCreated(
     content::RenderFrame* render_frame) {
-#if defined(TOOLKIT_VIEWS)
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  auto* associated_interfaces = render_frame->GetAssociatedInterfaceRegistry();
+  auto password_autofill_agent =
+      std::make_unique<autofill::PasswordAutofillAgent>(render_frame,
+                                                        associated_interfaces);
+  new autofill::AutofillAgent(render_frame, std::move(password_autofill_agent),
+                              /*password_generation_agent=*/nullptr,
+                              associated_interfaces);
+#elif defined(TOOLKIT_VIEWS)
   new AutofillAgent(render_frame,
                     render_frame->GetAssociatedInterfaceRegistry());
-#endif
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   new ContentSettingsObserver(render_frame);
 #if BUILDFLAG(ENABLE_PRINTING)
   new printing::PrintRenderFrameHelper(
@@ -766,16 +778,19 @@ void RendererClientBase::AllowGuestViewElementDefinition(
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 uint64_t RendererClientBase::VisitedLinkHash(std::string_view canonical_url) {
-  return visitedlink::VisitedLinkCommon::ComputePseudoPartitionedFingerprint(
-      canonical_url);
+  return visited_link_reader_
+             ? visited_link_reader_->ComputeURLFingerprint(canonical_url)
+             : 0;
 }
 
 uint64_t RendererClientBase::PartitionedVisitedLinkFingerprint(
     std::string_view canonical_link_url,
     const net::SchemefulSite& top_level_site,
     const url::Origin& frame_origin) {
-  return visitedlink::VisitedLinkCommon::ComputePseudoPartitionedFingerprint(
-      canonical_link_url);
+  return visited_link_reader_
+             ? visited_link_reader_->ComputePartitionedFingerprint(
+                   canonical_link_url, top_level_site, frame_origin)
+             : 0;
 }
 
 bool RendererClientBase::IsLinkVisited(uint64_t link_hash) {
@@ -783,7 +798,10 @@ bool RendererClientBase::IsLinkVisited(uint64_t link_hash) {
 }
 
 void RendererClientBase::AddOrUpdateVisitedLinkSalt(const url::Origin& origin,
-                                                      uint64_t salt) {}
+                                                      uint64_t salt) {
+  if (visited_link_reader_)
+    visited_link_reader_->AddOrUpdateSalt(origin, salt);
+}
 #endif
 
 }  // namespace electron

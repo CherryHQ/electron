@@ -8,6 +8,7 @@
 #include <string>
 
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "extensions/browser/api/execute_code_function.h"
 #include "extensions/browser/extension_function.h"
 #include "extensions/common/extension_resource.h"
@@ -113,16 +114,34 @@ class TabsUpdateFunction : public ExtensionFunction {
   TabsUpdateFunction();
 
  protected:
-  ~TabsUpdateFunction() override = default;
+  ~TabsUpdateFunction() override;
   bool UpdateURL(const std::string& url, int tab_id, std::string* error);
   ResponseValue GetResult();
 
-  raw_ptr<content::WebContents> web_contents_;
+  base::WeakPtr<content::WebContents> web_contents_;
 
  private:
   ResponseAction Run() override;
 
   DECLARE_EXTENSION_FUNCTION("tabs.update", TABS_UPDATE)
+};
+
+class TabsCreateFunction : public ExtensionFunction {
+ private:
+  ~TabsCreateFunction() override = default;
+
+  ResponseAction Run() override;
+
+  DECLARE_EXTENSION_FUNCTION("tabs.create", TABS_CREATE)
+};
+
+class TabsRemoveFunction : public ExtensionFunction {
+ private:
+  ~TabsRemoveFunction() override = default;
+
+  ResponseAction Run() override;
+
+  DECLARE_EXTENSION_FUNCTION("tabs.remove", TABS_REMOVE)
 };
 }  // namespace extensions
 
