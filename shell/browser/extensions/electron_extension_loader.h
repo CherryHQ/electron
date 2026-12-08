@@ -61,43 +61,24 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   void UnloadExtension(const ExtensionId& extension_id,
                        extensions::UnloadedExtensionReason reason);
 
-  void InstallCrx(
-      const base::FilePath& crx_path,
-      const base::FilePath& extensions_root,
-      base::OnceCallback<void(const Extension* extension,
-                              const std::string&)> cb);
+  void InstallCrx(const base::FilePath& crx_path,
+                  const base::FilePath& extensions_root,
+                  base::OnceCallback<void(const Extension* extension,
+                                          const std::string&)> cb);
   bool SetExtensionEnabled(const ExtensionId& extension_id, bool enabled);
   bool IsExtensionEnabled(const ExtensionId& extension_id) const;
 
   raw_ptr<ExtensionRegistrar> registrar() { return extension_registrar_; }
 
  private:
+  class CrxUnpackerClient;
+
   // If the extension loaded successfully, enables it. If it's an app, launches
   // it. If the load failed, updates ShellKeepAliveRequester.
   void FinishExtensionReload(
       const ExtensionId& old_extension_id,
       std::pair<scoped_refptr<const Extension>, std::string> result);
 
-  void FinishCrxVerify(
-      const base::FilePath& crx_path,
-      const base::FilePath& extensions_root,
-      base::OnceCallback<void(const Extension*, const std::string&)> cb,
-      const std::string& crx_id,
-      const base::FilePath& staging_dir,
-      const std::string& error);
-  void OnCrxInfoReceived(
-      const base::FilePath& crx_path,
-      const base::FilePath& extensions_root,
-      base::OnceCallback<void(const Extension*, const std::string&)> cb,
-      const std::string& crx_id,
-      const base::FilePath& staging_dir,
-      bool size_ok);
-  void FinishCrxInstall(
-      base::OnceCallback<void(const Extension*, const std::string&)> cb,
-      const std::string& crx_id,
-      const base::FilePath& staging_dir,
-      bool unzip_ok,
-      bool overflowed);
   void FinishExtensionLoad(
       base::OnceCallback<void(const Extension*, const std::string&)> cb,
       std::pair<scoped_refptr<const Extension>, std::string> result);

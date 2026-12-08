@@ -27,6 +27,7 @@
 #include "extensions/browser/extension_registry_factory.h"
 #include "extensions/browser/image_loader.h"
 #include "extensions/browser/image_loader_factory.h"
+#include "extensions/browser/permissions/active_tab_permission_granter.h"
 #include "extensions/browser/unloaded_extension_reason.h"
 #include "extensions/common/api/extension_action/action_info.h"
 #include "extensions/common/constants.h"
@@ -34,11 +35,7 @@
 #include "extensions/common/extension_resource.h"
 #include "extensions/common/icons/extension_icon_set.h"
 #include "extensions/common/manifest_handlers/icons_handler.h"
-#include "extensions/common/permissions/api_permission_set.h"
-#include "extensions/common/permissions/permission_set.h"
 #include "extensions/common/permissions/permissions_data.h"
-#include "extensions/common/url_pattern.h"
-#include "extensions/common/url_pattern_set.h"
 #include "shell/browser/api/electron_api_web_contents.h"
 #include "shell/browser/extensions/electron_extension_tab_util.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -54,9 +51,7 @@ namespace {
 constexpr size_t kMaxActionTitleBytes = 1024;
 constexpr size_t kMaxBadgeTextBytes = 256;
 
-bool CanExposeTabUrls(const Extension* extension,
-                      int tab_id,
-                      const GURL& url) {
+bool CanExposeTabUrls(const Extension* extension, int tab_id, const GURL& url) {
   if (!extension)
     return false;
   return extension->permissions_data()->HasAPIPermissionForTab(
@@ -83,31 +78,21 @@ std::string EncodeImageToPngDataUrl(const gfx::Image& image) {
   return base::StrCat({"data:image/png;base64,", base::Base64Encode(*png)});
 }
 
-void GrantActiveTabPermissionsIfEligible(const Extension* extension,
-                                         content::WebContents* target_wc,
-                                         int tab_id) {
-  if (!extension || !target_wc || tab_id < 0)
-    return;
-  if (!extension->permissions_data()->HasAPIPermission(
-          mojom::APIPermissionID::kActiveTab)) {
-    return;
+ActiveTabPermissionGranter* EnsureActiveTabPermissionGranter(
+    content::WebContents* web_contents,
+    int tab_id) {
+  if (!web_contents || tab_id == extension_misc::kUnknownTabId || tab_id < 0)
+    return nullptr;
+  content::BrowserContext* browser_context = web_contents->GetBrowserContext();
+  if (!browser_context)
+    return nullptr;
+  if (auto* granter =
+          ActiveTabPermissionGranter::FromWebContents(web_contents)) {
+    return granter;
   }
-  const GURL& url = target_wc->GetLastCommittedURL();
-  if (!url.is_valid() || !url.SchemeIsHTTPOrHTTPS())
-    return;
-  URLPattern pattern(URLPattern::SCHEME_HTTP | URLPattern::SCHEME_HTTPS);
-  if (pattern.Parse(url.DeprecatedGetOriginAsURL().spec() + "*") !=
-      URLPattern::ParseResult::kSuccess) {
-    return;
-  }
-  APIPermissionSet apis;
-  apis.insert(mojom::APIPermissionID::kTab);
-  URLPatternSet hosts;
-  hosts.AddPattern(pattern);
-  PermissionSet tab_perms(std::move(apis), ManifestPermissionSet(),
-                          std::move(hosts), URLPatternSet());
-  extension->permissions_data()->UpdateTabSpecificPermissions(tab_id,
-                                                              tab_perms);
+  ActiveTabPermissionGranter::CreateForWebContents(web_contents, tab_id,
+                                                   browser_context);
+  return ActiveTabPermissionGranter::FromWebContents(web_contents);
 }
 
 }  // namespace
@@ -194,9 +179,8 @@ class ElectronExtensionBrowserHost::TabObserver
   }
 
   void TitleWasSet(content::NavigationEntry* entry) override {
-    host_->NotifyTabUpdated(
-        web_contents(), "", std::nullopt,
-        base::UTF16ToUTF8(web_contents()->GetTitle()));
+    host_->NotifyTabUpdated(web_contents(), "", std::nullopt,
+                            base::UTF16ToUTF8(web_contents()->GetTitle()));
   }
 
   void WebContentsDestroyed() override {
@@ -265,7 +249,8 @@ void ElectronExtensionBrowserHost::OnExtensionUnloaded(
     icon_caches_.erase(extension->id());
 }
 
-void ElectronExtensionBrowserHost::SetBrowserDelegate(BrowserDelegate delegate) {
+void ElectronExtensionBrowserHost::SetBrowserDelegate(
+    BrowserDelegate delegate) {
   if (shutting_down_)
     return;
   strict_tab_isolation_ = true;
@@ -297,6 +282,9 @@ void ElectronExtensionBrowserHost::RegisterTab(content::WebContents* wc,
 
   auto it = tabs_.find(wc);
   if (it != tabs_.end()) {
+    if (auto* api_wc = electron::api::WebContents::From(wc)) {
+      EnsureActiveTabPermissionGranter(wc, api_wc->ID());
+    }
     bool became_active = !it->second->meta().active && meta.active;
     it->second->set_meta(meta);
     if (became_active) {
@@ -318,6 +306,7 @@ void ElectronExtensionBrowserHost::RegisterTab(content::WebContents* wc,
 
   tabs_.emplace(wc, std::make_unique<TabObserver>(this, wc, meta));
   if (auto* api_wc = electron::api::WebContents::From(wc)) {
+    EnsureActiveTabPermissionGranter(wc, api_wc->ID());
     if (auto* router = EventRouter::Get(browser_context_)) {
       base::DictValue sanitized_tab = BuildTabDict(wc, nullptr);
       const int tab_id = api_wc->ID();
@@ -332,8 +321,8 @@ void ElectronExtensionBrowserHost::RegisterTab(content::WebContents* wc,
       created_event->will_dispatch_callback = base::BindRepeating(
           [](const base::DictValue& base_tab, int tab_id, GURL committed_url,
              std::string tab_title, content::BrowserContext* /*context*/,
-             mojom::ContextType /*target_context*/,
-             const Extension* extension, const base::DictValue* /*filter*/,
+             mojom::ContextType /*target_context*/, const Extension* extension,
+             const base::DictValue* /*filter*/,
              std::optional<base::ListValue>& event_args_out,
              mojom::EventFilteringInfoPtr& /*filtering_info_out*/,
              bool* dispatch_separate_event_out) -> bool {
@@ -506,9 +495,9 @@ void ElectronExtensionBrowserHost::NotifyTabUpdated(
   initial_args.Append(sanitized_change.Clone());
   initial_args.Append(sanitized_tab.Clone());
 
-  auto event = std::make_unique<Event>(extensions::events::TABS_ON_UPDATED,
-                                       "tabs.onUpdated", std::move(initial_args),
-                                       browser_context_);
+  auto event = std::make_unique<Event>(
+      extensions::events::TABS_ON_UPDATED, "tabs.onUpdated",
+      std::move(initial_args), browser_context_);
   event->will_dispatch_callback = base::BindRepeating(
       [](int tab_id, std::string status, std::optional<std::string> changed_url,
          std::optional<std::string> changed_title, GURL committed_url,
@@ -656,8 +645,7 @@ void ElectronExtensionBrowserHost::SetActionBadgeText(
       action_manager ? action_manager->GetExtensionAction(*extension) : nullptr;
   if (!action)
     return;
-  const int target_tab =
-      tab_id >= 0 ? tab_id : ExtensionAction::kDefaultTabId;
+  const int target_tab = tab_id >= 0 ? tab_id : ExtensionAction::kDefaultTabId;
   if (!text) {
     if (tab_id >= 0)
       action->ClearBadgeText(tab_id);
@@ -729,8 +717,7 @@ void ElectronExtensionBrowserHost::SetActionIcon(const Extension* extension,
   std::string data_url = EncodeImageToPngDataUrl(image);
   if (data_url.empty())
     return;
-  const int target_tab =
-      tab_id >= 0 ? tab_id : ExtensionAction::kDefaultTabId;
+  const int target_tab = tab_id >= 0 ? tab_id : ExtensionAction::kDefaultTabId;
   action->SetIcon(target_tab, image);
   auto& cache = icon_caches_[extension->id()];
   if (tab_id >= 0) {
@@ -747,8 +734,7 @@ void ElectronExtensionBrowserHost::ClearTabState(int tab_id) {
     return;
   if (auto* action_manager = ExtensionActionManager::Get(browser_context_)) {
     if (auto* registry = ExtensionRegistry::Get(browser_context_)) {
-      for (const auto& extension :
-           registry->GenerateInstalledExtensionsSet()) {
+      for (const auto& extension : registry->GenerateInstalledExtensionsSet()) {
         if (ExtensionAction* action =
                 action_manager->GetExtensionAction(*extension)) {
           action->ClearAllValuesForTab(tab_id);
@@ -790,7 +776,10 @@ std::optional<std::string> ElectronExtensionBrowserHost::TriggerAction(
   if (target_wc) {
     if (auto* api_wc = electron::api::WebContents::From(target_wc))
       resolved_tab_id = api_wc->ID();
-    GrantActiveTabPermissionsIfEligible(extension, target_wc, resolved_tab_id);
+    if (auto* granter =
+            EnsureActiveTabPermissionGranter(target_wc, resolved_tab_id)) {
+      granter->GrantIfRequested(extension);
+    }
   }
 
   if (!state.popup_url.empty())
@@ -830,9 +819,9 @@ std::optional<std::string> ElectronExtensionBrowserHost::TriggerAction(
   }
 
   if (auto* router = EventRouter::Get(browser_context_)) {
-    auto event = std::make_unique<Event>(
-        static_cast<events::HistogramValue>(histogram), event_name,
-        std::move(args), browser_context_);
+    auto event =
+        std::make_unique<Event>(static_cast<events::HistogramValue>(histogram),
+                                event_name, std::move(args), browser_context_);
     router->DispatchEventToExtension(extension->id(), std::move(event));
   }
   return std::nullopt;
