@@ -84,12 +84,13 @@ if command -v sccache >/dev/null 2>&1; then
   sccache --zero-stats >/dev/null 2>&1 || true
 fi
 
+BUILD_SYMBOLS=${CHERRY_BUILD_SYMBOLS:-0}
+
 cd "$ROOT/src"
 first=1
 IFS=',' read -ra arch_list <<<"$ARCHS"
 for arch in "${arch_list[@]}"; do
   out="${OUT_PREFIX}${arch}"
-  log "gn gen $out"
   mkdir -p "$out"
   {
     echo 'import("//electron/build/args/cherry_release.gn")'
@@ -99,6 +100,17 @@ for arch in "${arch_list[@]}"; do
     echo "target_cpu = \"$arch\""
     echo "override_electron_version = \"$VERSION\""
     echo 'cc_wrapper = "sccache"'
+    if [ "$BUILD_SYMBOLS" = 1 ]; then
+      echo 'symbol_level = 1'
+      if [ "$PLATFORM" = mac ]; then
+        echo 'enable_dsyms = true'
+      fi
+    else
+      echo 'symbol_level = 0'
+      if [ "$PLATFORM" = mac ]; then
+        echo 'enable_dsyms = false'
+      fi
+    fi
     if [ "$PLATFORM" = mac ]; then
       echo "v8_snapshot_toolchain = \"//electron/build/toolchain/mac:clang_${arch}_snapshot\""
     fi
@@ -107,19 +119,32 @@ for arch in "${arch_list[@]}"; do
       echo 'enable_linux_installer = false'
     fi
   } >"$out/args.gn.new"
-  # Only touch args.gn when it changes, so gn/ninja stay incremental.
+  # Only run gn gen when args.gn changes or build.ninja is missing; Ninja handles BUILD.gn changes.
+  need_gn=0
+  if [ ! -f "$out/build.ninja" ]; then
+    need_gn=1
+  fi
   if ! cmp -s "$out/args.gn.new" "$out/args.gn"; then
     mv "$out/args.gn.new" "$out/args.gn"
+    need_gn=1
   else
     rm "$out/args.gn.new"
   fi
-  cat "$out/args.gn"
-  gn gen "$out"
-  endlog
+  if [ "$need_gn" = 1 ]; then
+    log "gn gen $out"
+    cat "$out/args.gn"
+    gn gen "$out"
+    endlog
+  else
+    echo "[cherry-ci] args.gn unchanged for $out; skipping redundant gn gen"
+  fi
 
   targets=(electron:electron_dist_zip)
   if [ "$PLATFORM" = mac ] && [ $first = 1 ]; then
     targets+=(electron:node_headers)
+  fi
+  if [ "$BUILD_SYMBOLS" = 1 ] && [ "$PLATFORM" != win ]; then
+    targets+=(electron:electron_symbols)
   fi
 
   log "ninja $out ${targets[*]}"
@@ -147,6 +172,26 @@ for arch in "${arch_list[@]}"; do
   cp "$out/dist.zip" "$OUT_DIR/electron-v$VERSION-$DIST_PLATFORM-$arch.zip"
   if [ "$PLATFORM" = mac ] && [ $first = 1 ]; then
     cp "$out/gen/node_headers.tar.gz" "$OUT_DIR/node-v$VERSION-headers.tar.gz"
+  fi
+  if [ "$BUILD_SYMBOLS" = 1 ]; then
+    symbols_zip="$OUT_DIR/electron-v$VERSION-$DIST_PLATFORM-$arch-symbols.zip"
+    if [ -d "$out/breakpad_symbols" ] && [ -n "$(find "$out/breakpad_symbols" -maxdepth 4 -type f 2>/dev/null | head -n 1)" ]; then
+      python3 - "$out/breakpad_symbols" "$symbols_zip" <<'PY'
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:
+    for root, _, files in os.walk(src):
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            zf.write(full, os.path.relpath(full, src))
+PY
+    elif [ "$PLATFORM" = win ] && [ -f "$out/electron.exe.pdb" ]; then
+      python3 - "$out/electron.exe.pdb" "$symbols_zip" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[2], "w", zipfile.ZIP_DEFLATED) as zf:
+    zf.write(sys.argv[1], "electron.exe.pdb")
+PY
+    fi
   fi
   endlog
   first=0

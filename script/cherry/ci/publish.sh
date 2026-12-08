@@ -16,12 +16,31 @@ GH=/opt/homebrew/bin/gh
 cd "$DIR"
 shopt -s nullglob
 assets=(electron-v"$VERSION"-*.zip node-v"$VERSION"-headers.tar.gz)
+symbols=(electron-v"$VERSION"-*-symbols.zip)
 if [ ${#assets[@]} -eq 0 ]; then
   echo "no assets found in $DIR" >&2
   exit 1
 fi
 shasum -a 256 "${assets[@]}" | sed 's/  / */' >SHASUMS256.txt
 cat SHASUMS256.txt
+
+if [ ${#symbols[@]} -gt 0 ]; then
+  if [ -n "${SENTRY_AUTH_TOKEN:-}" ] && [ -n "${SENTRY_ORG:-}" ] && [ -n "${SENTRY_PROJECT:-}" ] && command -v sentry-cli >/dev/null 2>&1; then
+    tmp_syms=$(mktemp -d)
+    trap 'rm -rf "$tmp_syms"' EXIT
+    for sym_zip in "${symbols[@]}"; do
+      python3 - "$sym_zip" "$tmp_syms" <<'PY'
+import sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as zf:
+    zf.extractall(sys.argv[2])
+PY
+    done
+    echo "[cherry-ci] uploading native debug symbols to Sentry ($SENTRY_ORG/$SENTRY_PROJECT)"
+    sentry-cli debug-files upload --org "$SENTRY_ORG" --project "$SENTRY_PROJECT" "$tmp_syms"
+  else
+    echo "[cherry-ci] symbols generated (${#symbols[@]} archive(s)); set SENTRY_AUTH_TOKEN/SENTRY_ORG/SENTRY_PROJECT with sentry-cli to upload to Sentry"
+  fi
+fi
 
 if [ -z "$TAG" ]; then
   echo "[cherry-ci] no release tag given, skipping GitHub Release"
