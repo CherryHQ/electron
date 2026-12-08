@@ -293,3 +293,39 @@ The artifact is uploaded unarchived (`archive: false`), so it downloads as raw m
 
 - Try `e build --no-remote` to build locally
 - Check reclient/siso configuration in your build config
+
+## Cherry Studio Multi-OS Build & Caches
+
+### Branch Convention
+
+- `cherry` (`origin/cherry`) is the default Cherry Studio branch (with `patches/cherry/`, `build/args/cherry_release.gn`, and CI scripts).
+- `main` mirrors upstream `electron/electron`.
+
+### macOS Host Caches & Build Root
+
+Default `CHERRY_BUILD_ROOT` is `$HOME/electron-build` (`/Users/cherryai002/electron-build` on the Mac Studio self-hosted runner):
+
+| Purpose | Path | Notes |
+|---|---|---|
+| `sccache` compiler cache (`SCCACHE_DIR`) | `$HOME/electron-build/sccache` | Shared by macOS native and macOS -> Windows bare-metal cross-compile (`SCCACHE_CACHE_SIZE=150G`, also set in `~/actions-runner-electron/.env`) |
+| Git object cache (`GIT_CACHE_PATH`) | `$HOME/electron-build/git-cache` | Persistent Chromium/Electron git mirror cache |
+| Packaged Windows toolchain (`CHERRY_WIN_TOOLCHAIN_DIR` / `DEPOT_TOOLS_WIN_TOOLCHAIN_BASE_URL`) | `$HOME/electron-build/win-toolchain` | Contains `HASH` and packaged VS / Windows SDK zip for bare-metal cross-compilation |
+| Persistent `gclient` checkout & build tree | `$HOME/electron-build/mac` | Contains `src/out/Release-{arm64,x64,win-x64,win-arm64}` and `.cherry-sync-fingerprint` (used by `script/cherry/ci/build-tree.sh` to skip redundant `gclient sync -f` when `.gclient`, `DEPS`, `yarn.lock`, and `patches/**` are unchanged) |
+| Build artifacts directory | `$HOME/electron-build/artifacts` | Output zips & headers; mounted into the Linux container as `/artifacts` |
+| `depot_tools` | `$HOME/electron-build/depot_tools` | Host `depot_tools` checkout |
+| Build logs | `$HOME/electron-build/logs` | Local build logs |
+
+### Linux Caches & Build Tree (Colima)
+
+- Colima profile: `electron-linux`, Docker context: `colima-electron-linux`, persistent container: `cherry-electron-linux`.
+- Host VM disk image: `~/.colima/_lima/_disks/colima-electron-linux/datadisk` (400G allocated; persists across `colima stop`).
+- Container paths inside `cherry-electron-linux`:
+  - `sccache` compiler cache: `/sccache` (`SCCACHE_CACHE_SIZE=150G`).
+  - Persistent `gclient` checkout & build tree: `/work` (contains `src/out/Release-{x64,arm64}` and `.cherry-sync-fingerprint`).
+  - Artifacts mount: `/artifacts` -> `$HOME/electron-build/artifacts`.
+
+### Cache Hygiene & Related Files
+
+- Stopping Colima (`colima stop -p electron-linux`) preserves Linux caches; running `colima delete -p electron-linux` wipes `/sccache` and `/work`.
+- Keep `SCCACHE_CACHE_SIZE=150G` (if `sccache` starts with the default 10 GiB limit, `script/cherry/ci/build-tree.sh` restarts it automatically).
+- Related config & scripts: `build/cherry/env.example`, `script/cherry/ci/build-mac.sh`, `script/cherry/ci/build-windows.sh`, `script/cherry/ci/build-linux.sh`, `script/cherry/ci/build-tree.sh`, `.github/workflows/cherry-build.yml`.
