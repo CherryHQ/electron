@@ -4,6 +4,7 @@
 
 #include "shell/browser/api/electron_api_session_downloads.h"
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -34,7 +35,6 @@ class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
   DownloadMaxBytesEnforcer(download::DownloadItem* item, int64_t max_bytes)
       : item_(item), max_bytes_(max_bytes) {
     item_->AddObserver(this);
-    CheckLimit();
   }
 
   ~DownloadMaxBytesEnforcer() override {
@@ -42,19 +42,28 @@ class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
       item_->RemoveObserver(this);
   }
 
- private:
+  void ClampMaxBytes(int64_t max_bytes) {
+    if (max_bytes > 0 && (max_bytes_ <= 0 || max_bytes < max_bytes_))
+      max_bytes_ = max_bytes;
+  }
+
   void CheckLimit() {
-    if (!item_ || max_bytes_ <= 0)
+    if (cancelling_ || !item_ || max_bytes_ <= 0)
       return;
     if (item_->GetReceivedBytes() > max_bytes_ ||
         (item_->GetTotalBytes() > 0 && item_->GetTotalBytes() > max_bytes_)) {
+      cancelling_ = true;
       item_->Cancel(/*user_cancel=*/false);
     }
   }
 
+ private:
   void OnDownloadUpdated(download::DownloadItem* item) override {
     if (item->GetState() != download::DownloadItem::IN_PROGRESS) {
-      item->RemoveUserData(kDownloadMaxBytesKey);
+      // Detach rather than calling RemoveUserData synchronously inside
+      // OnDownloadUpdated to avoid re-entrant `delete this`.
+      item->RemoveObserver(this);
+      item_ = nullptr;
       return;
     }
     CheckLimit();
@@ -67,6 +76,7 @@ class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
 
   raw_ptr<download::DownloadItem> item_;
   int64_t max_bytes_;
+  bool cancelling_ = false;
 };
 
 }  // namespace
@@ -75,8 +85,16 @@ void AttachDownloadMaxBytesLimit(download::DownloadItem* item,
                                  int64_t max_bytes) {
   if (!item || max_bytes <= 0)
     return;
-  item->SetUserData(kDownloadMaxBytesKey,
-                    std::make_unique<DownloadMaxBytesEnforcer>(item, max_bytes));
+  if (auto* existing = static_cast<DownloadMaxBytesEnforcer*>(
+          item->GetUserData(kDownloadMaxBytesKey))) {
+    existing->ClampMaxBytes(max_bytes);
+    existing->CheckLimit();
+    return;
+  }
+  auto enforcer = std::make_unique<DownloadMaxBytesEnforcer>(item, max_bytes);
+  auto* raw_enforcer = enforcer.get();
+  item->SetUserData(kDownloadMaxBytesKey, std::move(enforcer));
+  raw_enforcer->CheckLimit();
 }
 
 gin::WrapperInfo SessionDownloads::kWrapperInfo =
@@ -91,7 +109,8 @@ SessionDownloads* SessionDownloads::Create(
 }
 
 SessionDownloads::SessionDownloads(ElectronBrowserContext* browser_context)
-    : browser_context_(browser_context) {}
+    : browser_context_(browser_context ? browser_context->GetWeakPtr()
+                                       : nullptr) {}
 
 SessionDownloads::~SessionDownloads() = default;
 
@@ -112,15 +131,17 @@ const char* SessionDownloads::GetHumanReadableName() const {
 
 v8::Local<v8::Value> SessionDownloads::GetAll(v8::Isolate* isolate) const {
   v8::LocalVector<v8::Value> v8_items(isolate);
-  if (auto* manager = browser_context_->GetDownloadManager()) {
-    content::DownloadManager::DownloadVector downloads;
-    manager->GetAllDownloads(&downloads);
-    v8_items.reserve(downloads.size());
-    for (download::DownloadItem* item : downloads) {
-      if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
-        v8::Local<v8::Value> v8_item;
-        if (gin::TryConvertToV8(isolate, api_item, &v8_item))
-          v8_items.push_back(v8_item);
+  if (browser_context_) {
+    if (auto* manager = browser_context_->GetDownloadManager()) {
+      content::DownloadManager::DownloadVector downloads;
+      manager->GetAllDownloads(&downloads);
+      v8_items.reserve(downloads.size());
+      for (download::DownloadItem* item : downloads) {
+        if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
+          v8::Local<v8::Value> v8_item;
+          if (gin::TryConvertToV8(isolate, api_item, &v8_item))
+            v8_items.push_back(v8_item);
+        }
       }
     }
   }
@@ -130,12 +151,14 @@ v8::Local<v8::Value> SessionDownloads::GetAll(v8::Isolate* isolate) const {
 v8::Local<v8::Value> SessionDownloads::GetByGuid(
     v8::Isolate* isolate,
     const std::string& guid) const {
-  if (auto* manager = browser_context_->GetDownloadManager()) {
-    if (download::DownloadItem* item = manager->GetDownloadByGuid(guid)) {
-      if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
-        v8::Local<v8::Value> out;
-        if (gin::TryConvertToV8(isolate, api_item, &out))
-          return out;
+  if (browser_context_) {
+    if (auto* manager = browser_context_->GetDownloadManager()) {
+      if (download::DownloadItem* item = manager->GetDownloadByGuid(guid)) {
+        if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
+          v8::Local<v8::Value> out;
+          if (gin::TryConvertToV8(isolate, api_item, &out))
+            return out;
+        }
       }
     }
   }

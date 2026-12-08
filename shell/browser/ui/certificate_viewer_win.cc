@@ -30,6 +30,9 @@ bool ShowViewerOnDialogThread(scoped_refptr<net::X509Certificate> cert,
   if (!cert_context)
     return false;
 
+  if (owner && !::IsWindow(owner))
+    owner = nullptr;
+
   CRYPTUI_VIEWCERTIFICATE_STRUCT view_info = {0};
   view_info.dwSize = sizeof(view_info);
   view_info.hwndParent = owner;
@@ -49,6 +52,9 @@ bool ShowViewerOnDialogThread(scoped_refptr<net::X509Certificate> cert,
 
 void ShowPlatformCertificateViewer(net::X509Certificate* cert,
                                    gfx::NativeWindow parent) {
+  if (!cert)
+    return;
+
   HWND parent_hwnd = parent ? views::HWNDForNativeWindow(parent) : nullptr;
 
   // CryptUIDlgViewCertificate is a blocking call, so run it on the dedicated

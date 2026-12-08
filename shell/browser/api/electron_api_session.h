@@ -55,6 +55,7 @@ class Protocol;
 class ServiceWorkerContext;
 class SessionDownloads;
 class SessionHistory;
+class SessionPasswords;
 class UtilityProcessWrapper;
 class WebRequest;
 
@@ -168,6 +169,7 @@ class Session final : public gin::Wrappable<Session>,
   api::NetLog* NetLog(v8::Isolate* isolate);
   api::SessionDownloads* Downloads(v8::Isolate* isolate);
   api::SessionHistory* History(v8::Isolate* isolate);
+  api::SessionPasswords* Passwords(v8::Isolate* isolate);
   void SetNavigationSafetyHandler(v8::Isolate* isolate,
                                   v8::Local<v8::Value> val,
                                   gin::Arguments* args);
@@ -227,6 +229,7 @@ class Session final : public gin::Wrappable<Session>,
   cppgc::Member<api::WebRequest> web_request_;
   cppgc::Member<api::SessionDownloads> downloads_;
   cppgc::Member<api::SessionHistory> history_;
+  cppgc::Member<api::SessionPasswords> passwords_;
   cppgc::WeakMember<api::UtilityProcessWrapper> local_ai_handler_;
 
   raw_ptr<v8::Isolate> isolate_;

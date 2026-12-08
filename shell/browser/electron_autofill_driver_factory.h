@@ -9,8 +9,14 @@
 
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
-#include "shell/common/api/api.mojom.h"
+#include "electron/buildflags/buildflags.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"
+#else
+#include "shell/common/api/api.mojom.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 namespace electron {
 
@@ -22,10 +28,17 @@ class AutofillDriverFactory
  public:
   ~AutofillDriverFactory() override;
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  static void BindAutofillDriver(
+      mojo::PendingAssociatedReceiver<autofill::mojom::AutofillDriver>
+          pending_receiver,
+      content::RenderFrameHost* render_frame_host);
+#else
   static void BindAutofillDriver(
       mojo::PendingAssociatedReceiver<mojom::ElectronAutofillDriver>
           pending_receiver,
       content::RenderFrameHost* render_frame_host);
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
   AutofillDriver* DriverForFrame(content::RenderFrameHost* render_frame_host);
   void DeleteDriverForFrame(content::RenderFrameHost* render_frame_host);

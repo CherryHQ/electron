@@ -8,7 +8,7 @@
 #include <cstdint>
 #include <string>
 
-#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "gin/wrappable.h"
 #include "v8/include/v8-local-handle.h"
 
@@ -52,7 +52,7 @@ class SessionDownloads final : public gin::Wrappable<SessionDownloads> {
                                  const std::string& guid) const;
 
  private:
-  raw_ptr<ElectronBrowserContext> browser_context_;
+  base::WeakPtr<ElectronBrowserContext> browser_context_;
 };
 
 }  // namespace api

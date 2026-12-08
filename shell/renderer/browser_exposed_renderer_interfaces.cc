@@ -31,6 +31,16 @@ void BindSpellChecker(
 }
 #endif
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+void BindVisitedLinkNotificationSink(
+    electron::RendererClientBase* client,
+    mojo::PendingReceiver<visitedlink::mojom::VisitedLinkNotificationSink>
+        receiver) {
+  if (auto* reader = client->GetVisitedLinkReader())
+    reader->GetBindCallback().Run(std::move(receiver));
+}
+#endif
+
 }  // namespace
 
 void ExposeElectronRendererInterfacesToBrowser(
@@ -43,10 +53,8 @@ void ExposeElectronRendererInterfacesToBrowser(
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-  if (auto* reader = client->GetVisitedLinkReader()) {
-    binders->Add<visitedlink::mojom::VisitedLinkNotificationSink>(
-        reader->GetBindCallback(),
-        base::SequencedTaskRunner::GetCurrentDefault());
-  }
+  binders->Add<visitedlink::mojom::VisitedLinkNotificationSink>(
+      base::BindRepeating(&BindVisitedLinkNotificationSink, client),
+      base::SequencedTaskRunner::GetCurrentDefault());
 #endif
 }

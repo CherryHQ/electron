@@ -5,9 +5,12 @@
 #ifndef ELECTRON_SHELL_BROWSER_ELECTRON_DOWNLOAD_MANAGER_DELEGATE_H_
 #define ELECTRON_SHELL_BROWSER_ELECTRON_DOWNLOAD_MANAGER_DELEGATE_H_
 
+#include <cstdint>
 #include <optional>
 #include <string>
 
+#include "base/containers/flat_map.h"
+#include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/download_manager_delegate.h"
@@ -35,6 +38,16 @@ class ElectronDownloadManagerDelegate
       delete;
   ElectronDownloadManagerDelegate& operator=(
       const ElectronDownloadManagerDelegate&) = delete;
+
+  struct PendingDownloadOptions {
+    base::FilePath save_path;
+    int64_t max_bytes = 0;
+    bool prompt = false;
+  };
+
+  void RegisterPendingDownloadOptions(const std::string& guid,
+                                      PendingDownloadOptions options);
+  void ClearPendingDownloadOptions(const std::string& guid);
 
   // content::DownloadManagerDelegate:
   void Shutdown() override;
@@ -73,6 +86,8 @@ class ElectronDownloadManagerDelegate
       download::DownloadTargetCallback callback);
 
   base::FilePath last_saved_directory_;
+
+  base::flat_map<std::string, PendingDownloadOptions> pending_options_;
 
   raw_ptr<content::DownloadManager> download_manager_;
   base::WeakPtrFactory<ElectronDownloadManagerDelegate> weak_ptr_factory_{this};

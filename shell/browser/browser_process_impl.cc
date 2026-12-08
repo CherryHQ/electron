@@ -56,6 +56,10 @@
 #include "chrome/browser/printing/print_job_manager.h"
 #endif
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/password_manager/core/browser/password_manager.h"
+#endif
+
 #if BUILDFLAG(IS_LINUX)
 #include "chrome/browser/browser_features.h"
 #include "components/os_crypt/async/browser/freedesktop_secret_key_provider.h"
@@ -161,6 +165,10 @@ void BrowserProcessImpl::PostEarlyInitialization() {
 #endif
 
   pref_registry->RegisterDictionaryPref(electron::kWindowStates);
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  password_manager::PasswordManager::RegisterLocalPrefs(pref_registry.get());
+#endif
 
   in_memory_pref_store_ = base::MakeRefCounted<ValueMapPrefStore>();
   ApplyProxyModeFromCommandLine(in_memory_pref_store());

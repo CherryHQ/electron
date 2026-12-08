@@ -71,9 +71,11 @@
 #include "shell/browser/api/electron_api_service_worker_context.h"
 #include "shell/browser/api/electron_api_session_downloads.h"
 #include "shell/browser/api/electron_api_session_history.h"
+#include "shell/browser/api/electron_api_session_passwords.h"
 #include "shell/browser/api/electron_api_utility_process.h"
 #include "shell/browser/api/electron_api_web_frame_main.h"
 #include "shell/browser/api/electron_api_web_request.h"
+#include "shell/browser/async_decision_helper.h"
 #include "shell/browser/browser.h"
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/electron_browser_main_parts.h"
@@ -115,6 +117,10 @@
 
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
 #include "shell/browser/api/electron_api_extensions.h"
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "shell/browser/passwords/electron_password_store.h"
 #endif
 
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
@@ -1383,6 +1389,13 @@ api::SessionHistory* Session::History(v8::Isolate* isolate) {
   return history_;
 }
 
+api::SessionPasswords* Session::Passwords(v8::Isolate* isolate) {
+  if (!passwords_) {
+    passwords_ = SessionPasswords::Create(isolate, browser_context());
+  }
+  return passwords_;
+}
+
 void Session::SetNavigationSafetyHandler(v8::Isolate* isolate,
                                          v8::Local<v8::Value> val,
                                          gin::Arguments* args) {
@@ -1390,13 +1403,24 @@ void Session::SetNavigationSafetyHandler(v8::Isolate* isolate,
     browser_context_->SetNavigationSafetyHandler(NavigationSafetyHandler());
     return;
   }
-  NavigationSafetyHandler handler;
-  if (!gin::ConvertFromV8(isolate, val, &handler)) {
+  using JsHandler = base::RepeatingCallback<v8::Local<v8::Value>(
+      const browser_apis::NavigationSafetyDetails&)>;
+  JsHandler js_handler;
+  if (!gin::ConvertFromV8(isolate, val, &js_handler)) {
     args->ThrowTypeError(
         "Navigation safety handler must be null or a function");
     return;
   }
-  browser_context_->SetNavigationSafetyHandler(std::move(handler));
+  browser_context_->SetNavigationSafetyHandler(base::BindRepeating(
+      [](JsHandler handler,
+         const browser_apis::NavigationSafetyDetails& details,
+         NavigationSafetyCallback callback) {
+        browser_apis::InvokeAsyncDecisionHandler<
+            browser_apis::NavigationSafetyDetails,
+            browser_apis::NavigationSafetyDecision>(
+            handler, details, std::move(callback));
+      },
+      std::move(js_handler)));
 }
 
 void Session::SetDownloadPolicyHandler(v8::Isolate* isolate,
@@ -1406,12 +1430,23 @@ void Session::SetDownloadPolicyHandler(v8::Isolate* isolate,
     browser_context_->SetDownloadPolicyHandler(DownloadPolicyHandler());
     return;
   }
-  DownloadPolicyHandler handler;
-  if (!gin::ConvertFromV8(isolate, val, &handler)) {
+  using JsHandler = base::RepeatingCallback<v8::Local<v8::Value>(
+      const browser_apis::DownloadPolicyDetails&)>;
+  JsHandler js_handler;
+  if (!gin::ConvertFromV8(isolate, val, &js_handler)) {
     args->ThrowTypeError("Download policy handler must be null or a function");
     return;
   }
-  browser_context_->SetDownloadPolicyHandler(std::move(handler));
+  browser_context_->SetDownloadPolicyHandler(base::BindRepeating(
+      [](JsHandler handler,
+         const browser_apis::DownloadPolicyDetails& details,
+         DownloadPolicyCallback callback) {
+        browser_apis::InvokeAsyncDecisionHandler<
+            browser_apis::DownloadPolicyDetails,
+            browser_apis::DownloadPolicyDecision>(
+            handler, details, std::move(callback));
+      },
+      std::move(js_handler)));
 }
 
 api::Extensions* Session::Extensions(v8::Isolate* isolate) {
@@ -1625,6 +1660,44 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
 
   gin_helper::Promise<void> promise(isolate);
   v8::Local<v8::Promise> promise_handle = promise.GetHandle();
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  if (data_type_mask == kClearDataTypeAll) {
+    if (auto* pw_store =
+            passwords::ElectronPasswordStore::FromBrowserContextIfExists(
+                browser_context_.get())) {
+      const bool should_clear_all = origins.empty();
+      const bool should_clear_origins =
+          !origins.empty() &&
+          filter_mode == BrowsingDataFilterBuilder::Mode::kDelete;
+      if (should_clear_all || should_clear_origins) {
+        auto run_remover = base::BindOnce(
+            [](base::WeakPtr<ElectronBrowserContext> weak_context,
+               gin_helper::Promise<void> p,
+               BrowsingDataRemover::DataType mask,
+               std::vector<url::Origin> origs,
+               BrowsingDataFilterBuilder::Mode fmode,
+               BrowsingDataFilterBuilder::OriginMatchingMode omode) {
+              if (!weak_context) {
+                p.Resolve();
+                return;
+              }
+              ClearDataTask::Run(weak_context->GetBrowsingDataRemover(),
+                                 std::move(p), mask, std::move(origs), fmode,
+                                 omode);
+            },
+            browser_context_->GetWeakPtr(), std::move(promise), data_type_mask,
+            origins, filter_mode, origin_matching_mode);
+        if (should_clear_all) {
+          pw_store->ClearAll(std::move(run_remover));
+        } else {
+          pw_store->ClearOrigins(origins, std::move(run_remover));
+        }
+        return promise_handle;
+      }
+    }
+  }
+#endif
 
   BrowsingDataRemover* remover = browser_context_->GetBrowsingDataRemover();
   ClearDataTask::Run(remover, std::move(promise), data_type_mask,
@@ -1947,6 +2020,7 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
       .SetProperty("cookies", &Session::Cookies)
       .SetProperty("downloads", &Session::Downloads)
       .SetProperty("history", &Session::History)
+      .SetProperty("passwords", &Session::Passwords)
       .SetProperty("extensions", &Session::Extensions)
       .SetProperty("netLog", &Session::NetLog)
       .SetProperty("protocol", &Session::Protocol)
@@ -1961,6 +2035,7 @@ void Session::Trace(cppgc::Visitor* visitor) const {
   visitor->Trace(cookies_);
   visitor->Trace(downloads_);
   visitor->Trace(history_);
+  visitor->Trace(passwords_);
   visitor->Trace(extensions_);
   visitor->Trace(protocol_);
   visitor->Trace(net_log_);
@@ -1981,6 +2056,10 @@ const char* Session::GetHumanReadableName() const {
 void Session::OnBeforeMicrotasksRunnerDispose(v8::Isolate* isolate) {
   gin::PerIsolateData* data = gin::PerIsolateData::From(isolate);
   data->RemoveDisposeObserver(this);
+  if (browser_context_) {
+    browser_context_->SetNavigationSafetyHandler(NavigationSafetyHandler());
+    browser_context_->SetDownloadPolicyHandler(DownloadPolicyHandler());
+  }
   Dispose();
   weak_factory_.Invalidate();
   browser_context_ = nullptr;

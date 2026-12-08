@@ -51,6 +51,7 @@ enum ElectronWrappablePointerTag : uint16_t {
   kElectronSession,                 // electron::api::Session
   kElectronSessionDownloads,        // electron::api::SessionDownloads
   kElectronSessionHistory,          // electron::api::SessionHistory
+  kElectronSessionPasswords,        // electron::api::SessionPasswords
   kElectronSimpleURLLoaderWrapper,  // electron::api::SimpleURLLoaderWrapper
   kElectronSystemPreferences,       // electron::api::SystemPreferences
   kElectronTray,                    // electron::api::Tray

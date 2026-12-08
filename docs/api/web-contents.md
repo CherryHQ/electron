@@ -773,6 +773,20 @@ Returns:
 
 Emitted when the page's visible TLS certificate, mixed-content state, or navigation safety security level changes.
 
+#### Event: 'password-save-prompt'
+
+Returns:
+
+* `event` Event
+* `prompt` [PasswordSavePrompt](structures/password-save-prompt.md) - Zero-plaintext password save or update prompt emitted when a form is submitted on a `session.passwords.enable()` session.
+
+#### Event: 'autofill-suggestions'
+
+Returns:
+
+* `event` Event
+* `request` [AutofillSuggestionRequest](structures/autofill-suggestion-request.md) - Credential autofill suggestions with root-transformed bounds for a focused login field on a `session.passwords.enable()` session.
+
 #### Event: 'update-target-url'
 
 Returns:
@@ -1178,6 +1192,15 @@ Returns [`SecurityState`](structures/security-state.md) - The current visible se
 #### `contents.showCertificateViewer()` _macOS_ _Windows_
 
 Returns `boolean` - Opens the platform's native read-only TLS certificate chain viewer for the current page. Returns `true` if a certificate viewer was scheduled to open, or `false` if the page has no TLS certificate or the platform does not provide a native viewer.
+
+#### `contents.fillSavedCredential(options)`
+
+* `options` Object
+  * `credentialId` string - Saved credential identifier to fill from the session's password store.
+  * `frameId` Integer (optional) - Target frame routing ID; defaults to the primary main frame.
+  * `submit` boolean (optional) - Whether to dispatch a simulated form submit after filling. Defaults to `false`.
+
+Returns [`Promise<FillCredentialResult>`](structures/fill-credential-result.md) - Enforces exact-origin and secure-context checks in C++ before instructing Blink autofill to populate the target form without exposing plaintext passwords to JavaScript.
 
 #### `contents.getURL()`
 

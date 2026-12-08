@@ -8,7 +8,7 @@
 namespace electron::browser_apis {
 
 inline constexpr char kContractVersionKey[] = "cherry-browser-api";
-inline constexpr char kContractVersion[] = "1.1.0";
+inline constexpr char kContractVersion[] = "1.3.0";
 
 }  // namespace electron::browser_apis
 

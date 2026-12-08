@@ -8,6 +8,7 @@
 
 #include "base/command_line.h"
 #include "content/public/utility/utility_thread.h"
+#include "electron/buildflags/buildflags.h"
 #include "mojo/public/cpp/bindings/binder_map.h"
 #include "mojo/public/cpp/bindings/service_factory.h"
 #include "printing/buildflags/buildflags.h"
@@ -18,6 +19,11 @@
 #include "services/service_manager/public/cpp/service.h"
 #include "shell/services/node/node_service.h"
 #include "shell/services/node/public/mojom/node_service.mojom.h"
+
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+#include "components/services/unzip/public/mojom/unzipper.mojom.h"
+#include "components/services/unzip/unzipper_impl.h"
+#endif
 
 #if BUILDFLAG(IS_WIN)
 #include "chrome/services/util_win/public/mojom/util_read_icon.mojom.h"
@@ -103,6 +109,12 @@ auto RunNodeService(mojo::PendingReceiver<node::mojom::NodeService> receiver) {
   return std::make_unique<electron::NodeService>(std::move(receiver));
 }
 
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+auto RunUnzipper(mojo::PendingReceiver<unzip::mojom::Unzipper> receiver) {
+  return std::make_unique<unzip::UnzipperImpl>(std::move(receiver));
+}
+#endif
+
 }  // namespace
 
 ElectronContentUtilityClient::ElectronContentUtilityClient() = default;
@@ -153,6 +165,9 @@ void ElectronContentUtilityClient::RegisterMainThreadServices(
 #endif
 
   services.Add(RunNodeService);
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+  services.Add(RunUnzipper);
+#endif
 }
 
 void ElectronContentUtilityClient::RegisterIOThreadServices(

@@ -8,6 +8,7 @@
 #include <string>
 #include <utility>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -60,6 +61,14 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   void UnloadExtension(const ExtensionId& extension_id,
                        extensions::UnloadedExtensionReason reason);
 
+  void InstallCrx(
+      const base::FilePath& crx_path,
+      const base::FilePath& extensions_root,
+      base::OnceCallback<void(const Extension* extension,
+                              const std::string&)> cb);
+  bool SetExtensionEnabled(const ExtensionId& extension_id, bool enabled);
+  bool IsExtensionEnabled(const ExtensionId& extension_id) const;
+
   raw_ptr<ExtensionRegistrar> registrar() { return extension_registrar_; }
 
  private:
@@ -69,6 +78,26 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
       const ExtensionId& old_extension_id,
       std::pair<scoped_refptr<const Extension>, std::string> result);
 
+  void FinishCrxVerify(
+      const base::FilePath& crx_path,
+      const base::FilePath& extensions_root,
+      base::OnceCallback<void(const Extension*, const std::string&)> cb,
+      const std::string& crx_id,
+      const base::FilePath& staging_dir,
+      const std::string& error);
+  void OnCrxInfoReceived(
+      const base::FilePath& crx_path,
+      const base::FilePath& extensions_root,
+      base::OnceCallback<void(const Extension*, const std::string&)> cb,
+      const std::string& crx_id,
+      const base::FilePath& staging_dir,
+      bool size_ok);
+  void FinishCrxInstall(
+      base::OnceCallback<void(const Extension*, const std::string&)> cb,
+      const std::string& crx_id,
+      const base::FilePath& staging_dir,
+      bool unzip_ok,
+      bool overflowed);
   void FinishExtensionLoad(
       base::OnceCallback<void(const Extension*, const std::string&)> cb,
       std::pair<scoped_refptr<const Extension>, std::string> result);
@@ -111,6 +140,8 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   // Used by ReloadExtension() to check whether ExtensionRegistrar calls
   // LoadExtensionForReload().
   bool did_schedule_reload_ = false;
+  size_t inflight_loads_ = 0;
+  base::flat_set<ExtensionId> removed_during_load_;
 
   base::WeakPtrFactory<ElectronExtensionLoader> weak_factory_{this};
 };

@@ -1,0 +1,835 @@
+// Copyright (c) 2026 Cherry Studio.
+// Use of this source code is governed by the MIT license that can be
+// found in the LICENSE file.
+
+#include "shell/browser/passwords/electron_password_store.h"
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <set>
+#include <string>
+#include <string_view>
+#include <utility>
+
+#include "base/functional/bind.h"
+#include "base/location.h"
+#include "base/logging.h"
+#include "base/strings/string_number_conversions.h"
+#include "base/strings/string_util.h"
+#include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "chrome/browser/browser_process.h"
+#include "components/keyed_service/content/browser_context_dependency_manager.h"
+#include "components/os_crypt/async/browser/os_crypt_async.h"
+#include "components/sync/model/wipe_model_upon_sync_disabled_behavior.h"
+#include "content/public/browser/browser_context.h"
+#include "crypto/random.h"
+#include "services/network/public/cpp/is_potentially_trustworthy.h"
+#include "shell/browser/electron_browser_context.h"
+#include "url/gurl.h"
+#include "url/origin.h"
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/password_manager/core/browser/affiliation/affiliated_match_helper.h"
+#include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/login_database.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
+#include "components/password_manager/core/browser/password_store/password_store_backend_error.h"
+#include "components/password_manager/core/browser/password_store/password_store_built_in_backend.h"
+#include "components/password_manager/core/browser/password_store/password_store_consumer.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_string.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+namespace electron::passwords {
+
+namespace {
+
+const char kLoginDataFileName[] = "Login Data";
+
+uint32_t RandomIndex(size_t bound) {
+  if (bound <= 1)
+    return 0;
+  auto bytes = crypto::RandBytesAsArray<4>();
+  uint32_t val = static_cast<uint32_t>(bytes.at(0)) |
+                 (static_cast<uint32_t>(bytes.at(1)) << 8) |
+                 (static_cast<uint32_t>(bytes.at(2)) << 16) |
+                 (static_cast<uint32_t>(bytes.at(3)) << 24);
+  return val % static_cast<uint32_t>(bound);
+}
+
+char PickChar(std::string_view alphabet) {
+  return alphabet.at(RandomIndex(alphabet.size()));
+}
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+std::string CredOrigin(const password_manager::StoredCredential& cred) {
+  std::string raw = cred.url.is_valid() ? cred.url.spec() : cred.signon_realm;
+  return ElectronPasswordStore::NormalizeOrigin(raw);
+}
+
+std::string CredId(const password_manager::StoredCredential& cred) {
+  if (!cred.primary_key.has_value())
+    return std::string();
+  return base::NumberToString(cred.primary_key->value());
+}
+
+CredentialSummary ToSummary(const password_manager::StoredCredential& cred) {
+  CredentialSummary summary;
+  summary.id = CredId(cred);
+  summary.origin = CredOrigin(cred);
+  summary.username = base::UTF16ToUTF8(cred.username_value);
+  summary.display_name = base::UTF16ToUTF8(cred.display_name);
+  summary.created_at = cred.date_created.InMillisecondsFSinceUnixEpoch();
+  if (!cred.date_last_used.is_null()) {
+    summary.last_used_at = cred.date_last_used.InMillisecondsFSinceUnixEpoch();
+  }
+  summary.blocked_by_user = cred.blocked_by_user;
+  return summary;
+}
+
+password_manager::StoredCredential MakeCredential(
+    const std::string& norm_origin,
+    const std::string& username,
+    const std::string& password,
+    const std::string& display_name,
+    base::Time now,
+    bool blocked_by_user) {
+  password_manager::StoredCredential cred;
+  cred.scheme = password_manager::PasswordForm::Scheme::kHtml;
+  cred.signon_realm = norm_origin + "/";
+  cred.url = GURL(norm_origin + "/");
+  cred.username_value = base::UTF8ToUTF16(username);
+  cred.password_value =
+      password_manager::PasswordString(base::UTF8ToUTF16(password));
+  cred.display_name = base::UTF8ToUTF16(display_name);
+  cred.date_created = now;
+  cred.date_received = now;
+  cred.date_password_modified = now;
+  cred.blocked_by_user = blocked_by_user;
+  cred.type = password_manager::PasswordForm::Type::kFormSubmission;
+  cred.in_store = password_manager::PasswordForm::Store::kProfileStore;
+  return cred;
+}
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+}  // namespace
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+class ElectronPasswordStore::OneShotConsumer final
+    : public password_manager::PasswordStoreConsumer {
+ public:
+  OneShotConsumer(ElectronPasswordStore* owner, FetchCallback callback)
+      : owner_(owner->GetWeakPtr()), callback_(std::move(callback)) {}
+  ~OneShotConsumer() override = default;
+
+  base::WeakPtr<OneShotConsumer> GetWeakPtr() {
+    return weak_factory_.GetWeakPtr();
+  }
+
+  void OnGetPasswordStoreResultsOrErrorFrom(
+      password_manager::PasswordStoreInterface* store,
+      base::expected<std::vector<password_manager::StoredCredential>,
+                     password_manager::PasswordStoreBackendError>
+          results_or_error) override {
+    std::vector<password_manager::StoredCredential> creds;
+    if (results_or_error.has_value()) {
+      creds = std::move(results_or_error.value());
+    }
+    auto cb = std::move(callback_);
+    if (owner_) {
+      owner_->RefreshBlockedOrigins(creds);
+      if (cb)
+        std::move(cb).Run(std::move(creds));
+      // Deletes `this` on the owner; keep as the last statement.
+      owner_->OnConsumerDone(this);
+      return;
+    }
+    if (cb)
+      std::move(cb).Run(std::move(creds));
+  }
+
+ private:
+  base::WeakPtr<ElectronPasswordStore> owner_;
+  FetchCallback callback_;
+  base::WeakPtrFactory<OneShotConsumer> weak_factory_{this};
+};
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+CredentialSummary::CredentialSummary() = default;
+CredentialSummary::CredentialSummary(const CredentialSummary&) = default;
+CredentialSummary::CredentialSummary(CredentialSummary&&) = default;
+CredentialSummary& CredentialSummary::operator=(const CredentialSummary&) =
+    default;
+CredentialSummary& CredentialSummary::operator=(CredentialSummary&&) = default;
+CredentialSummary::~CredentialSummary() = default;
+
+CredentialSecret::CredentialSecret() = default;
+CredentialSecret::CredentialSecret(const CredentialSecret&) = default;
+CredentialSecret::CredentialSecret(CredentialSecret&&) = default;
+CredentialSecret& CredentialSecret::operator=(const CredentialSecret&) =
+    default;
+CredentialSecret& CredentialSecret::operator=(CredentialSecret&&) = default;
+CredentialSecret::~CredentialSecret() = default;
+
+// static
+ElectronPasswordStore* ElectronPasswordStore::Get(
+    content::BrowserContext* context) {
+  return ElectronPasswordStoreFactory::GetForBrowserContext(context,
+                                                            /*create=*/true);
+}
+
+// static
+ElectronPasswordStore* ElectronPasswordStore::FromBrowserContextIfExists(
+    content::BrowserContext* context) {
+  return ElectronPasswordStoreFactory::GetForBrowserContext(context,
+                                                            /*create=*/false);
+}
+
+ElectronPasswordStore::ElectronPasswordStore(content::BrowserContext* context)
+    : context_path_(context ? context->GetPath() : base::FilePath()),
+      prefs_(context ? static_cast<ElectronBrowserContext*>(context)->prefs()
+                     : nullptr) {}
+
+ElectronPasswordStore::~ElectronPasswordStore() {
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  Shutdown();
+#endif
+}
+
+void ElectronPasswordStore::Shutdown() {
+  prefs_ = nullptr;
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  pending_consumers_.clear();
+  if (store_) {
+    store_->RemoveObserver(this);
+    store_->ShutdownOnUIThread();
+    store_.reset();
+  }
+#endif
+}
+
+void ElectronPasswordStore::Enable() {
+  enabled_ = true;
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  EnsureInitialized();
+#endif
+}
+
+// static
+std::string ElectronPasswordStore::NormalizeOrigin(const std::string& raw) {
+  if (raw.empty())
+    return {};
+  GURL gurl(raw);
+  if (!gurl.is_valid() || !gurl.SchemeIsHTTPOrHTTPS())
+    return {};
+  url::Origin origin = url::Origin::Create(gurl);
+  if (origin.opaque())
+    return {};
+  return origin.Serialize();
+}
+
+// static
+bool ElectronPasswordStore::IsSecureAutofillOrigin(
+    const std::string& normalized_origin) {
+  if (normalized_origin.empty())
+    return false;
+  GURL gurl(normalized_origin);
+  if (!gurl.is_valid() || !gurl.SchemeIsHTTPOrHTTPS())
+    return false;
+  if (gurl.SchemeIsCryptographic())
+    return true;
+  return network::IsUrlPotentiallyTrustworthy(gurl);
+}
+
+// static
+std::string ElectronPasswordStore::GeneratePassword(int length) {
+  static constexpr std::string_view kUpper = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  static constexpr std::string_view kLower = "abcdefghijkmnopqrstuvwxyz";
+  static constexpr std::string_view kDigits = "23456789";
+  static constexpr std::string_view kSymbols = "!@#$%^&*()-_=+[]{}";
+  static constexpr std::string_view kAll =
+      "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*()-_"
+      "=+[]{}";
+
+  const size_t target_len = static_cast<size_t>(std::clamp(length, 12, 64));
+  std::string out;
+  out.reserve(target_len);
+  out.push_back(PickChar(kUpper));
+  out.push_back(PickChar(kLower));
+  out.push_back(PickChar(kDigits));
+  out.push_back(PickChar(kSymbols));
+  while (out.size() < target_len) {
+    out.push_back(PickChar(kAll));
+  }
+  for (size_t i = out.size(); i > 1; --i) {
+    const size_t j = RandomIndex(i);
+    std::swap(out.at(i - 1), out.at(j));
+  }
+  return out;
+}
+
+bool ElectronPasswordStore::IsOriginBlocked(const std::string& origin) const {
+  const std::string normalized = NormalizeOrigin(origin);
+  if (normalized.empty())
+    return false;
+  return blocked_origins_.contains(normalized);
+}
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+void ElectronPasswordStore::EnsureInitialized() {
+  if (init_started_)
+    return;
+  init_started_ = true;
+
+  if (context_path_.empty() || !g_browser_process ||
+      !g_browser_process->os_crypt_async()) {
+    return;
+  }
+
+  auto login_db = std::make_unique<password_manager::LoginDatabase>(
+      context_path_.AppendASCII(kLoginDataFileName),
+      password_manager::IsAccountStore(false));
+  auto backend = std::make_unique<password_manager::PasswordStoreBuiltInBackend>(
+      std::move(login_db),
+      syncer::WipeModelUponSyncDisabledBehavior::kNever,
+      prefs_,
+      g_browser_process->os_crypt_async(),
+      /*affiliated_match_helper=*/nullptr);
+  store_ = base::MakeRefCounted<password_manager::PasswordStore>(
+      std::move(backend));
+  store_->AddObserver(this);
+  store_->Init();
+  FetchAllLogins(base::DoNothing());
+}
+
+void ElectronPasswordStore::FetchAllLogins(FetchCallback callback) {
+  EnsureInitialized();
+  if (!store_) {
+    std::move(callback).Run({});
+    return;
+  }
+  auto consumer =
+      std::make_unique<OneShotConsumer>(this, std::move(callback));
+  auto* raw = consumer.get();
+  pending_consumers_.insert(std::move(consumer));
+  store_->GetAllLogins(raw->GetWeakPtr());
+}
+
+void ElectronPasswordStore::OnConsumerDone(OneShotConsumer* consumer) {
+  auto it = pending_consumers_.find(consumer);
+  if (it != pending_consumers_.end())
+    pending_consumers_.erase(it);
+}
+
+void ElectronPasswordStore::RefreshBlockedOrigins(
+    const std::vector<password_manager::StoredCredential>& credentials) {
+  std::set<std::string> blocked;
+  for (const auto& cred : credentials) {
+    if (cred.blocked_by_user) {
+      std::string origin = CredOrigin(cred);
+      if (!origin.empty())
+        blocked.insert(std::move(origin));
+    }
+  }
+  blocked_origins_ = std::move(blocked);
+}
+
+void ElectronPasswordStore::OnLoginsChanged(
+    password_manager::PasswordStoreInterface* store,
+    const password_manager::PasswordStoreChangeList& changes) {
+  FetchAllLogins(base::DoNothing());
+}
+
+void ElectronPasswordStore::OnLoginsRetained(
+    password_manager::PasswordStoreInterface* store,
+    const std::vector<password_manager::StoredCredential>&
+        retained_credentials) {
+  RefreshBlockedOrigins(retained_credentials);
+}
+
+void ElectronPasswordStore::ListSummaries(
+    std::optional<std::string> origin_filter,
+    base::OnceCallback<void(std::vector<CredentialSummary>)> callback) {
+  std::string normalized_filter;
+  if (origin_filter) {
+    normalized_filter = NormalizeOrigin(*origin_filter);
+    if (normalized_filter.empty()) {
+      std::move(callback).Run({});
+      return;
+    }
+  }
+
+  FetchAllLogins(base::BindOnce(
+      [](std::string filter,
+         base::OnceCallback<void(std::vector<CredentialSummary>)> cb,
+         std::vector<password_manager::StoredCredential> creds) {
+        std::vector<CredentialSummary> result;
+        result.reserve(creds.size());
+        for (const auto& cred : creds) {
+          CredentialSummary summary = ToSummary(cred);
+          if (summary.id.empty() || summary.origin.empty())
+            continue;
+          if (!filter.empty() && summary.origin != filter)
+            continue;
+          result.push_back(std::move(summary));
+        }
+        std::move(cb).Run(std::move(result));
+      },
+      std::move(normalized_filter), std::move(callback)));
+}
+
+void ElectronPasswordStore::GetSecret(
+    const std::string& id,
+    base::OnceCallback<void(std::optional<CredentialSecret>)> callback) {
+  if (id.empty()) {
+    std::move(callback).Run(std::nullopt);
+    return;
+  }
+
+  FetchAllLogins(base::BindOnce(
+      [](std::string target_id,
+         base::OnceCallback<void(std::optional<CredentialSecret>)> cb,
+         std::vector<password_manager::StoredCredential> creds) {
+        for (const auto& cred : creds) {
+          if (CredId(cred) != target_id)
+            continue;
+          if (cred.blocked_by_user || cred.password_value.value().empty()) {
+            std::move(cb).Run(std::nullopt);
+            return;
+          }
+          CredentialSecret secret;
+          secret.summary = ToSummary(cred);
+          secret.password = base::UTF16ToUTF8(cred.password_value.value());
+          std::move(cb).Run(std::move(secret));
+          return;
+        }
+        std::move(cb).Run(std::nullopt);
+      },
+      id, std::move(callback)));
+}
+
+void ElectronPasswordStore::Save(
+    const std::string& origin,
+    const std::string& username,
+    const std::string& password,
+    const std::string& display_name,
+    base::OnceCallback<void(std::optional<CredentialSummary>, std::string)>
+        callback) {
+  const std::string norm_origin = NormalizeOrigin(origin);
+  if (norm_origin.empty()) {
+    std::move(callback).Run(std::nullopt,
+                            "Origin must be a valid http/https URL");
+    return;
+  }
+  if (password.empty()) {
+    std::move(callback).Run(std::nullopt, "Password cannot be empty");
+    return;
+  }
+
+  FetchAllLogins(base::BindOnce(
+      [](base::WeakPtr<ElectronPasswordStore> self, std::string norm_origin,
+         std::string user, std::string pass, std::string display,
+         base::OnceCallback<void(std::optional<CredentialSummary>, std::string)>
+             cb,
+         std::vector<password_manager::StoredCredential> creds) {
+        if (!self || !self->store_) {
+          std::move(cb).Run(std::nullopt, "Password store unavailable");
+          return;
+        }
+
+        // Remove any previous "never for this site" sentinel for this origin.
+        for (const auto& cred : creds) {
+          if (cred.blocked_by_user && CredOrigin(cred) == norm_origin) {
+            self->store_->RemoveLogin(
+                FROM_HERE, password_manager::CloneStoredCredential(cred));
+          }
+        }
+
+        const base::Time now = base::Time::Now();
+        for (const auto& cred : creds) {
+          if (!cred.blocked_by_user && CredOrigin(cred) == norm_origin &&
+              base::UTF16ToUTF8(cred.username_value) == user) {
+            password_manager::StoredCredential updated =
+                password_manager::CloneStoredCredential(cred);
+            updated.password_value =
+                password_manager::PasswordString(base::UTF8ToUTF16(pass));
+            if (!display.empty())
+              updated.display_name = base::UTF8ToUTF16(display);
+            updated.date_last_used = now;
+            updated.date_password_modified = now;
+            CredentialSummary summary_copy = ToSummary(updated);
+            self->store_->UpdateLogin(
+                std::move(updated),
+                base::BindOnce(
+                    [](CredentialSummary s,
+                       base::OnceCallback<void(std::optional<CredentialSummary>,
+                                               std::string)> done) {
+                      std::move(done).Run(std::move(s), std::string());
+                    },
+                    std::move(summary_copy), std::move(cb)));
+            return;
+          }
+        }
+
+        password_manager::StoredCredential created =
+            MakeCredential(norm_origin, user, pass, display, now,
+                           /*blocked_by_user=*/false);
+        self->store_->AddLogin(
+            std::move(created),
+            base::BindOnce(
+                [](base::WeakPtr<ElectronPasswordStore> inner_self,
+                   std::string inner_origin, std::string inner_user,
+                   base::OnceCallback<void(std::optional<CredentialSummary>,
+                                           std::string)> done) {
+                  if (!inner_self) {
+                    std::move(done).Run(std::nullopt,
+                                        "Password store unavailable");
+                    return;
+                  }
+                  inner_self->FetchAllLogins(base::BindOnce(
+                      [](std::string target_origin, std::string target_user,
+                         base::OnceCallback<void(
+                             std::optional<CredentialSummary>, std::string)>
+                             final_cb,
+                         std::vector<password_manager::StoredCredential>
+                             latest) {
+                        std::optional<CredentialSummary> matched;
+                        for (const auto& c : latest) {
+                          if (!c.blocked_by_user &&
+                              CredOrigin(c) == target_origin &&
+                              base::UTF16ToUTF8(c.username_value) ==
+                                  target_user) {
+                            matched = ToSummary(c);
+                          }
+                        }
+                        if (!matched) {
+                          std::move(final_cb).Run(std::nullopt,
+                                                  "Failed to save");
+                          return;
+                        }
+                        std::move(final_cb).Run(std::move(matched),
+                                                std::string());
+                      },
+                      std::move(inner_origin), std::move(inner_user),
+                      std::move(done)));
+                },
+                self, norm_origin, user, std::move(cb)));
+      },
+      weak_factory_.GetWeakPtr(), norm_origin, username, password, display_name,
+      std::move(callback)));
+}
+
+void ElectronPasswordStore::MarkNeverForOrigin(
+    const std::string& origin,
+    base::OnceCallback<void(bool)> callback) {
+  const std::string norm_origin = NormalizeOrigin(origin);
+  if (norm_origin.empty()) {
+    std::move(callback).Run(false);
+    return;
+  }
+
+  FetchAllLogins(base::BindOnce(
+      [](base::WeakPtr<ElectronPasswordStore> self, std::string norm_origin,
+         base::OnceCallback<void(bool)> cb,
+         std::vector<password_manager::StoredCredential> creds) {
+        if (!self || !self->store_) {
+          std::move(cb).Run(false);
+          return;
+        }
+        for (const auto& cred : creds) {
+          if (cred.blocked_by_user && CredOrigin(cred) == norm_origin) {
+            std::move(cb).Run(true);
+            return;
+          }
+        }
+        password_manager::StoredCredential sentinel = MakeCredential(
+            norm_origin, /*username=*/std::string(), /*password=*/std::string(),
+            /*display_name=*/std::string(), base::Time::Now(),
+            /*blocked_by_user=*/true);
+        self->blocked_origins_.insert(norm_origin);
+        self->store_->AddLogin(
+            std::move(sentinel),
+            base::BindOnce([](base::OnceCallback<void(bool)> done) {
+              std::move(done).Run(true);
+            }, std::move(cb)));
+      },
+      weak_factory_.GetWeakPtr(), norm_origin, std::move(callback)));
+}
+
+void ElectronPasswordStore::Remove(const std::string& id,
+                                   base::OnceCallback<void(bool)> callback) {
+  if (id.empty()) {
+    std::move(callback).Run(false);
+    return;
+  }
+
+  FetchAllLogins(base::BindOnce(
+      [](base::WeakPtr<ElectronPasswordStore> self, std::string target_id,
+         base::OnceCallback<void(bool)> cb,
+         std::vector<password_manager::StoredCredential> creds) {
+        if (!self || !self->store_) {
+          std::move(cb).Run(false);
+          return;
+        }
+        for (const auto& cred : creds) {
+          if (CredId(cred) == target_id) {
+            self->store_->RemoveLogin(
+                FROM_HERE, password_manager::CloneStoredCredential(cred));
+            // Fence behind the FIFO backend sequence before resolving.
+            self->FetchAllLogins(base::BindOnce(
+                [](base::OnceCallback<void(bool)> done,
+                   std::vector<password_manager::StoredCredential>) {
+                  std::move(done).Run(true);
+                },
+                std::move(cb)));
+            return;
+          }
+        }
+        std::move(cb).Run(false);
+      },
+      weak_factory_.GetWeakPtr(), id, std::move(callback)));
+}
+
+void ElectronPasswordStore::ImportEntries(
+    std::vector<PasswordImportEntry> entries,
+    base::OnceCallback<void(PasswordImportResult)> callback) {
+  FetchAllLogins(base::BindOnce(
+      [](base::WeakPtr<ElectronPasswordStore> self,
+         std::vector<PasswordImportEntry> items,
+         base::OnceCallback<void(PasswordImportResult)> cb,
+         std::vector<password_manager::StoredCredential> existing) {
+        PasswordImportResult result;
+        if (!self || !self->store_) {
+          result.skipped = static_cast<int>(items.size());
+          std::move(cb).Run(result);
+          return;
+        }
+
+        std::set<std::pair<std::string, std::string>> existing_keys;
+        for (const auto& cred : existing) {
+          if (!cred.blocked_by_user) {
+            existing_keys.emplace(CredOrigin(cred),
+                                  base::UTF16ToUTF8(cred.username_value));
+          }
+        }
+
+        const base::Time now = base::Time::Now();
+        std::vector<password_manager::StoredCredential> to_add;
+        for (const auto& entry : items) {
+          const std::string norm_origin = NormalizeOrigin(entry.origin);
+          if (norm_origin.empty() || entry.password.empty()) {
+            result.skipped++;
+            continue;
+          }
+          auto key = std::make_pair(norm_origin, entry.username);
+          if (existing_keys.contains(key)) {
+            result.skipped++;
+            continue;
+          }
+          existing_keys.insert(std::move(key));
+          to_add.push_back(MakeCredential(norm_origin, entry.username,
+                                          entry.password, entry.display_name,
+                                          now, /*blocked_by_user=*/false));
+          result.imported++;
+        }
+
+        if (to_add.empty()) {
+          std::move(cb).Run(result);
+          return;
+        }
+
+        self->store_->AddLogins(
+            std::move(to_add),
+            base::BindOnce(
+                [](base::OnceCallback<void(PasswordImportResult)> done,
+                   PasswordImportResult res) { std::move(done).Run(res); },
+                std::move(cb), result));
+      },
+      weak_factory_.GetWeakPtr(), std::move(entries), std::move(callback)));
+}
+
+void ElectronPasswordStore::MarkUsed(const std::string& id) {
+  if (id.empty())
+    return;
+
+  FetchAllLogins(base::BindOnce(
+      [](base::WeakPtr<ElectronPasswordStore> self, std::string target_id,
+         std::vector<password_manager::StoredCredential> creds) {
+        if (!self || !self->store_)
+          return;
+        for (const auto& cred : creds) {
+          if (CredId(cred) == target_id && !cred.blocked_by_user) {
+            password_manager::StoredCredential updated =
+                password_manager::CloneStoredCredential(cred);
+            updated.date_last_used = base::Time::Now();
+            updated.times_used_in_html_form++;
+            self->store_->UpdateLogin(std::move(updated));
+            return;
+          }
+        }
+      },
+      weak_factory_.GetWeakPtr(), id));
+}
+
+void ElectronPasswordStore::ClearAll(base::OnceClosure callback) {
+  blocked_origins_.clear();
+  if (!store_) {
+    std::move(callback).Run();
+    return;
+  }
+  store_->RemoveLoginsCreatedBetween(
+      FROM_HERE, base::Time(), base::Time::Max(),
+      base::BindOnce([](base::OnceClosure done, bool) {
+        if (done)
+          std::move(done).Run();
+      }, std::move(callback)));
+}
+
+void ElectronPasswordStore::ClearOrigins(const std::vector<url::Origin>& origins,
+                                         base::OnceClosure callback) {
+  if (!store_ || origins.empty()) {
+    std::move(callback).Run();
+    return;
+  }
+
+  std::set<std::string> target_origins;
+  for (const auto& origin : origins) {
+    std::string norm = NormalizeOrigin(origin.Serialize());
+    if (!norm.empty()) {
+      target_origins.insert(norm);
+      blocked_origins_.erase(norm);
+    }
+  }
+  if (target_origins.empty()) {
+    std::move(callback).Run();
+    return;
+  }
+
+  FetchAllLogins(base::BindOnce(
+      [](base::WeakPtr<ElectronPasswordStore> self,
+         std::set<std::string> targets, base::OnceClosure cb,
+         std::vector<password_manager::StoredCredential> creds) {
+        if (!self || !self->store_) {
+          std::move(cb).Run();
+          return;
+        }
+        bool removed_any = false;
+        for (const auto& cred : creds) {
+          if (targets.contains(CredOrigin(cred))) {
+            self->store_->RemoveLogin(
+                FROM_HERE, password_manager::CloneStoredCredential(cred));
+            removed_any = true;
+          }
+        }
+        if (!removed_any) {
+          std::move(cb).Run();
+          return;
+        }
+        self->FetchAllLogins(base::BindOnce(
+            [](base::OnceClosure done,
+               std::vector<password_manager::StoredCredential>) {
+              std::move(done).Run();
+            },
+            std::move(cb)));
+      },
+      weak_factory_.GetWeakPtr(), std::move(target_origins),
+      std::move(callback)));
+}
+
+#else
+
+void ElectronPasswordStore::ListSummaries(
+    std::optional<std::string> origin_filter,
+    base::OnceCallback<void(std::vector<CredentialSummary>)> callback) {
+  std::move(callback).Run({});
+}
+
+void ElectronPasswordStore::GetSecret(
+    const std::string& id,
+    base::OnceCallback<void(std::optional<CredentialSecret>)> callback) {
+  std::move(callback).Run(std::nullopt);
+}
+
+void ElectronPasswordStore::Save(
+    const std::string& origin,
+    const std::string& username,
+    const std::string& password,
+    const std::string& display_name,
+    base::OnceCallback<void(std::optional<CredentialSummary>, std::string)>
+        callback) {
+  std::move(callback).Run(std::nullopt, "Password store unavailable");
+}
+
+void ElectronPasswordStore::MarkNeverForOrigin(
+    const std::string& origin,
+    base::OnceCallback<void(bool)> callback) {
+  std::move(callback).Run(false);
+}
+
+void ElectronPasswordStore::Remove(const std::string& id,
+                                   base::OnceCallback<void(bool)> callback) {
+  std::move(callback).Run(false);
+}
+
+void ElectronPasswordStore::ImportEntries(
+    std::vector<PasswordImportEntry> entries,
+    base::OnceCallback<void(PasswordImportResult)> callback) {
+  PasswordImportResult result;
+  result.skipped = static_cast<int>(entries.size());
+  std::move(callback).Run(result);
+}
+
+void ElectronPasswordStore::MarkUsed(const std::string& id) {}
+
+void ElectronPasswordStore::ClearAll(base::OnceClosure callback) {
+  std::move(callback).Run();
+}
+
+void ElectronPasswordStore::ClearOrigins(const std::vector<url::Origin>& origins,
+                                         base::OnceClosure callback) {
+  std::move(callback).Run();
+}
+
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+// static
+ElectronPasswordStore* ElectronPasswordStoreFactory::GetForBrowserContext(
+    content::BrowserContext* context,
+    bool create) {
+  if (!context || context->IsOffTheRecord())
+    return nullptr;
+  return static_cast<ElectronPasswordStore*>(
+      GetInstance()->GetServiceForBrowserContext(context, create));
+}
+
+// static
+ElectronPasswordStoreFactory* ElectronPasswordStoreFactory::GetInstance() {
+  static base::NoDestructor<ElectronPasswordStoreFactory> instance;
+  return instance.get();
+}
+
+ElectronPasswordStoreFactory::ElectronPasswordStoreFactory()
+    : BrowserContextKeyedServiceFactory(
+          "ElectronPasswordStore",
+          BrowserContextDependencyManager::GetInstance()) {}
+
+ElectronPasswordStoreFactory::~ElectronPasswordStoreFactory() = default;
+
+std::unique_ptr<KeyedService>
+ElectronPasswordStoreFactory::BuildServiceInstanceForBrowserContext(
+    content::BrowserContext* context) const {
+  return std::make_unique<ElectronPasswordStore>(context);
+}
+
+content::BrowserContext* ElectronPasswordStoreFactory::GetBrowserContextToUse(
+    content::BrowserContext* context) const {
+  if (!context || context->IsOffTheRecord())
+    return nullptr;
+  return context;
+}
+
+}  // namespace electron::passwords

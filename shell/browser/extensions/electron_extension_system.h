@@ -54,6 +54,12 @@ class ElectronExtensionSystem : public ExtensionSystem {
 
   void RemoveExtension(const ExtensionId& extension_id);
 
+  void InstallCrx(
+      const base::FilePath& crx_path,
+      base::OnceCallback<void(const Extension*, const std::string&)> cb);
+  bool SetExtensionEnabled(const ExtensionId& extension_id, bool enabled);
+  bool IsExtensionEnabled(const ExtensionId& extension_id) const;
+
   // KeyedService implementation:
   void Shutdown() override;
 
