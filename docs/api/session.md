@@ -1968,6 +1968,10 @@ A [`SessionDownloads`](session-downloads.md) object for this session.
 
 A [`SessionHistory`](session-history.md) object for this session.
 
+#### `ses.passwords` _Readonly_
+
+A [`SessionPasswords`](session-passwords.md) object for this session.
+
 #### `ses.extensions` _Readonly_
 
 A [`Extensions`](extensions-api.md) object for this session.

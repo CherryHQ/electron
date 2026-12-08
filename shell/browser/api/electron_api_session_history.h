@@ -7,7 +7,7 @@
 
 #include <string>
 
-#include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/scoped_observation.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "components/history/core/browser/history_service.h"
@@ -74,7 +74,7 @@ class SessionHistory final : public gin::Wrappable<SessionHistory>,
   void HistoryServiceBeingDeleted(
       history::HistoryService* history_service) override;
 
-  raw_ptr<ElectronBrowserContext> browser_context_;
+  base::WeakPtr<ElectronBrowserContext> browser_context_;
   base::CancelableTaskTracker task_tracker_;
   base::ScopedObservation<history::HistoryService,
                           history::HistoryServiceObserver>

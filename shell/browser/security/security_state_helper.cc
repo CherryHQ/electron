@@ -5,42 +5,94 @@
 #include "shell/browser/security/security_state_helper.h"
 
 #include "components/security_state/content/content_utils.h"
+#include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "net/cert/cert_status_flags.h"
 #include "net/cert/x509_certificate.h"
 
 namespace electron::browser_apis {
 
+PAGE_USER_DATA_KEY_IMPL(PageSecurityOverride);
+
+PageSecurityOverride::PageSecurityOverride(
+    content::Page& page,
+    security_state::MaliciousContentStatus status)
+    : content::PageUserData<PageSecurityOverride>(page), status_(status) {}
+
+PageSecurityOverride::~PageSecurityOverride() = default;
+
 WEB_CONTENTS_USER_DATA_KEY_IMPL(WebContentsSecurityOverride);
 
 WebContentsSecurityOverride::WebContentsSecurityOverride(
     content::WebContents* web_contents)
-    : content::WebContentsUserData<WebContentsSecurityOverride>(*web_contents) {
-}
+    : content::WebContentsUserData<WebContentsSecurityOverride>(*web_contents),
+      content::WebContentsObserver(web_contents) {}
 
 WebContentsSecurityOverride::~WebContentsSecurityOverride() = default;
 
 // static
-void WebContentsSecurityOverride::SetThreatForUrl(
+void WebContentsSecurityOverride::SetPendingThreatForNavigation(
     content::WebContents* web_contents,
-    const GURL& url,
+    int64_t navigation_id,
     security_state::MaliciousContentStatus status) {
   if (!web_contents)
     return;
   if (status == security_state::MALICIOUS_CONTENT_STATUS_NONE) {
-    Clear(web_contents);
+    ClearPendingThreatForNavigation(web_contents, navigation_id);
     return;
   }
   CreateForWebContents(web_contents);
-  auto* data = FromWebContents(web_contents);
-  data->url_ = url;
-  data->status_ = status;
+  if (auto* data = FromWebContents(web_contents)) {
+    if (data->pending_threats_.size() >= 64)
+      data->pending_threats_.clear();
+    data->pending_threats_[navigation_id] = status;
+  }
+}
+
+// static
+void WebContentsSecurityOverride::ClearPendingThreatForNavigation(
+    content::WebContents* web_contents,
+    int64_t navigation_id) {
+  if (!web_contents)
+    return;
+  if (auto* data = FromWebContents(web_contents))
+    data->pending_threats_.erase(navigation_id);
 }
 
 // static
 void WebContentsSecurityOverride::Clear(content::WebContents* web_contents) {
-  if (web_contents)
-    web_contents->RemoveUserData(UserDataKey());
+  if (!web_contents)
+    return;
+  if (auto* data = FromWebContents(web_contents))
+    data->pending_threats_.clear();
+  PageSecurityOverride::DeleteForPage(web_contents->GetPrimaryPage());
+  web_contents->DidChangeVisibleSecurityState();
+}
+
+void WebContentsSecurityOverride::DidFinishNavigation(
+    content::NavigationHandle* navigation_handle) {
+  if (!navigation_handle || !navigation_handle->IsInPrimaryMainFrame())
+    return;
+
+  std::optional<security_state::MaliciousContentStatus> pending_status;
+  if (auto it = pending_threats_.find(navigation_handle->GetNavigationId());
+      it != pending_threats_.end()) {
+    pending_status = it->second;
+    pending_threats_.erase(it);
+  }
+
+  if (navigation_handle->HasCommitted() &&
+      !navigation_handle->IsSameDocument()) {
+    if (pending_status &&
+        *pending_status != security_state::MALICIOUS_CONTENT_STATUS_NONE) {
+      if (auto* rfh = navigation_handle->GetRenderFrameHost()) {
+        PageSecurityOverride::CreateForPage(rfh->GetPage(), *pending_status);
+      }
+    }
+    web_contents()->DidChangeVisibleSecurityState();
+  }
 }
 
 security_state::MaliciousContentStatus ParseThreatType(
@@ -68,13 +120,9 @@ SecurityStateInfo BuildSecurityState(content::WebContents* web_contents) {
   if (!visible_state)
     return info;
 
-  if (auto* override_data =
-          WebContentsSecurityOverride::FromWebContents(web_contents)) {
-    const GURL& current_url = web_contents->GetLastCommittedURL();
-    if (override_data->url() == current_url ||
-        (current_url.is_empty() && visible_state->url == override_data->url())) {
-      visible_state->malicious_content_status = override_data->status();
-    }
+  if (auto* page_override =
+          PageSecurityOverride::GetForPage(web_contents->GetPrimaryPage())) {
+    visible_state->malicious_content_status = page_override->status();
   }
 
   info.level = security_state::GetSecurityLevel(*visible_state);

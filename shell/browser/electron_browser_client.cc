@@ -253,6 +253,17 @@
 #include "shell/browser/ai/proxying_ai_manager.h"
 #endif  // BUILDFLAG(ENABLE_PROMPT_API)
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"
+#include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/history/content/browser/visited_link_navigation_throttle.h"
+#include "shell/browser/history/electron_history_service_factory.h"
+#include "third_party/blink/public/common/features.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
 using content::BrowserThread;
 
 namespace electron {
@@ -1268,6 +1279,23 @@ void ElectronBrowserClient::CreateThrottlesForNavigation(
   registry.AddThrottle(std::make_unique<pdf::PdfNavigationThrottle>(
       registry, std::make_unique<ChromePdfStreamDelegate>()));
 #endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  if (base::FeatureList::IsEnabled(
+          blink::features::kPartitionVisitedLinkDatabaseWithSelfLinks)) {
+    if (auto* wc = registry.GetNavigationHandle().GetWebContents()) {
+      auto* context = wc->GetBrowserContext();
+      if (context && !context->IsOffTheRecord()) {
+        if (auto* history_service =
+                history_api::ElectronHistoryServiceFactory::GetForBrowserContext(
+                    context, /*create=*/false)) {
+          registry.AddThrottle(std::make_unique<VisitedLinkNavigationThrottle>(
+              registry, history_service));
+        }
+      }
+    }
+  }
+#endif
 }
 
 content::MediaObserver* ElectronBrowserClient::GetMediaObserver() {
@@ -1878,6 +1906,27 @@ void ElectronBrowserClient::
           },
           &render_frame_host));
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  associated_registry.AddInterface<autofill::mojom::AutofillDriver>(
+      base::BindRepeating(
+          [](content::RenderFrameHost* render_frame_host,
+             mojo::PendingAssociatedReceiver<autofill::mojom::AutofillDriver>
+                 receiver) {
+            AutofillDriverFactory::BindAutofillDriver(std::move(receiver),
+                                                      render_frame_host);
+          },
+          &render_frame_host));
+  associated_registry.AddInterface<autofill::mojom::PasswordManagerDriver>(
+      base::BindRepeating(
+          [](content::RenderFrameHost* render_frame_host,
+             mojo::PendingAssociatedReceiver<
+                 autofill::mojom::PasswordManagerDriver> receiver) {
+            password_manager::ContentPasswordManagerDriverFactory::
+                BindPasswordManagerDriver(std::move(receiver),
+                                          render_frame_host);
+          },
+          &render_frame_host));
+#else
   associated_registry.AddInterface<mojom::ElectronAutofillDriver>(
       base::BindRepeating(
           [](content::RenderFrameHost* render_frame_host,
@@ -1887,6 +1936,7 @@ void ElectronBrowserClient::
                                                       render_frame_host);
           },
           &render_frame_host));
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #if BUILDFLAG(ENABLE_PLUGINS)
   associated_registry.AddInterface<mojom::ElectronPluginInfoHost>(
       base::BindRepeating(

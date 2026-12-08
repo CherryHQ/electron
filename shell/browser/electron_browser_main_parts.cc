@@ -135,6 +135,11 @@
 #include "components/printing/common/print_dialog_linux_factory.h"
 #endif
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "shell/browser/history/electron_history_service_factory.h"
+#include "shell/browser/passwords/electron_password_store.h"
+#endif
+
 namespace electron {
 
 namespace {
@@ -622,6 +627,11 @@ int ElectronBrowserMainParts::PreMainMessageLoopRun() {
 
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   SpellcheckServiceFactory::GetInstance();
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  electron::history_api::ElectronHistoryServiceFactory::GetInstance();
+  electron::passwords::ElectronPasswordStoreFactory::GetInstance();
 #endif
 
   content::WebUIControllerFactory::RegisterFactory(

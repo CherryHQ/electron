@@ -9,11 +9,12 @@
 #include <vector>
 
 #include "content/browser/renderer_host/render_frame_host_impl.h"  // nogncheck
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "electron/buildflags/buildflags.h"
 #include "shell/browser/api/electron_api_web_contents.h"
-#include "shell/browser/async_decision_helper.h"
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/security/security_state_helper.h"
@@ -119,16 +120,36 @@ ElectronNavigationThrottle::MaybeCheckNavigationSafety() {
   if (auto origin = handle->GetInitiatorOrigin())
     details.initiator_origin = origin->Serialize();
 
-  browser_apis::InvokeAsyncDecisionHandler<
-      browser_apis::NavigationSafetyDetails,
-      browser_apis::NavigationSafetyDecision>(
-      handler, details,
-      base::BindOnce(&ElectronNavigationThrottle::OnNavigationSafetyDecision,
-                     weak_factory_.GetWeakPtr()));
+  in_safety_check_ = true;
+  sync_safety_result_.reset();
+  handler.Run(details,
+              base::BindOnce(
+                  &ElectronNavigationThrottle::OnNavigationSafetyDecision,
+                  weak_factory_.GetWeakPtr()));
+  in_safety_check_ = false;
+  if (sync_safety_result_.has_value()) {
+    ThrottleCheckResult sync_result =
+        std::exchange(sync_safety_result_, std::nullopt).value();
+    if (sync_result.action() == PROCEED)
+      return sync_result;
+    // Defer synchronous cancellations by one UI tick so a re-entrant loadURL
+    // from DidStopLoading() never leaves the new NavigationRequest in
+    // CANCELING while FrameTreeNode::ResetNavigationRequest() is unwinding.
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ElectronNavigationThrottle::CancelSafetyNavigation,
+                       weak_factory_.GetWeakPtr(), sync_result));
+    return DEFER;
+  }
   return DEFER;
 #else
   return PROCEED;
 #endif
+}
+
+void ElectronNavigationThrottle::CancelSafetyNavigation(
+    ThrottleCheckResult result) {
+  CancelDeferredNavigation(result);
 }
 
 void ElectronNavigationThrottle::OnNavigationSafetyDecision(
@@ -136,39 +157,44 @@ void ElectronNavigationThrottle::OnNavigationSafetyDecision(
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   auto* handle = navigation_handle();
   auto* contents = handle ? handle->GetWebContents() : nullptr;
-  if (!decision) {
-    CancelDeferredNavigation(CANCEL_AND_IGNORE);
-    return;
-  }
+  const bool is_primary_main = handle && handle->IsInPrimaryMainFrame();
 
-  if (decision->action == "block") {
-    if (contents) {
-      auto threat = browser_apis::ParseThreatType(decision->threat_type);
-      if (threat != security_state::MALICIOUS_CONTENT_STATUS_NONE) {
-        browser_apis::WebContentsSecurityOverride::SetThreatForUrl(
-            contents, handle->GetURL(), threat);
-      }
+  ThrottleCheckResult result = PROCEED;
+  if (!decision || decision->action == "block") {
+    if (contents && is_primary_main) {
+      browser_apis::WebContentsSecurityOverride::ClearPendingThreatForNavigation(
+          contents, handle->GetNavigationId());
     }
-    CancelDeferredNavigation(CANCEL_AND_IGNORE);
-    return;
-  }
-
-  if (decision->action == "warn") {
-    if (contents) {
+    result = CANCEL_AND_IGNORE;
+  } else if (decision->action == "warn") {
+    if (contents && is_primary_main) {
       auto threat = browser_apis::ParseThreatType(decision->threat_type);
       if (threat == security_state::MALICIOUS_CONTENT_STATUS_NONE)
         threat = security_state::MALICIOUS_CONTENT_STATUS_SOCIAL_ENGINEERING;
-      browser_apis::WebContentsSecurityOverride::SetThreatForUrl(
-          contents, handle->GetURL(), threat);
+      browser_apis::WebContentsSecurityOverride::SetPendingThreatForNavigation(
+          contents, handle->GetNavigationId(), threat);
     }
-    Resume();
+    result = PROCEED;
+  } else if (contents && is_primary_main) {
+    browser_apis::WebContentsSecurityOverride::ClearPendingThreatForNavigation(
+        contents, handle->GetNavigationId());
+  }
+
+  if (in_safety_check_) {
+    sync_safety_result_ = result;
     return;
   }
 
-  if (contents)
-    browser_apis::WebContentsSecurityOverride::Clear(contents);
-  Resume();
+  if (result.action() == PROCEED) {
+    Resume();
+  } else {
+    CancelDeferredNavigation(result);
+  }
 #else
+  if (in_safety_check_) {
+    sync_safety_result_ = PROCEED;
+    return;
+  }
   Resume();
 #endif
 }

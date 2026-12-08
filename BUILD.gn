@@ -539,8 +539,15 @@ source_set("electron_lib") {
   ]
   if (enable_cherry_browser_apis) {
     deps += [
+      "//components/autofill/content/common/mojom",
+      "//components/autofill/content/renderer",
+      "//components/autofill/core/common",
       "//components/history/content/browser",
       "//components/history/core/browser",
+      "//components/password_manager/content/browser",
+      "//components/password_manager/core/browser",
+      "//components/password_manager/core/browser/password_store:password_store_impl",
+      "//components/password_manager/core/common",
       "//components/visitedlink/browser",
       "//components/visitedlink/renderer",
     ]
@@ -863,7 +870,12 @@ source_set("electron_lib") {
       "shell/common/extensions/api",
       "shell/common/extensions/api:extensions_features",
       "//chrome/browser/resources:component_extension_resources",
+      "//components/crx_file",
       "//components/guest_view/common:mojom",
+      "//components/services/unzip:lib",
+      "//components/services/unzip/content",
+      "//components/services/unzip/public/cpp",
+      "//components/services/unzip/public/mojom",
       "//components/update_client",
       "//components/zoom",
       "//extensions/browser",
