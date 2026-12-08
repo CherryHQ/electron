@@ -6,9 +6,12 @@
 
 #include <memory>
 
+#include "base/containers/span.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "net/base/filename_util.h"
 #include "shell/browser/electron_browser_main_parts.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 #include "shell/common/gin_converters/file_dialog_converter.h"
 #include "shell/common/gin_converters/file_path_converter.h"
 #include "shell/common/gin_converters/gurl_converter.h"
@@ -274,6 +277,44 @@ double DownloadItem::GetEndTime() const {
   return download_item_->GetEndTime().InSecondsFSinceUnixEpoch();
 }
 
+std::string DownloadItem::GetGuid() const {
+  if (!CheckAlive())
+    return "";
+  return download_item_->GetGuid();
+}
+
+download::DownloadDangerType DownloadItem::GetDangerType() const {
+  if (!CheckAlive())
+    return download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS;
+  return download_item_->GetDangerType();
+}
+
+download::DownloadItem::InsecureDownloadStatus
+DownloadItem::GetInsecureDownloadStatus() const {
+  if (!CheckAlive())
+    return download::DownloadItem::InsecureDownloadStatus::UNKNOWN;
+  return download_item_->GetInsecureDownloadStatus();
+}
+
+std::string DownloadItem::GetHash() const {
+  if (!CheckAlive())
+    return "";
+  return base::HexEncodeLower(base::as_byte_span(download_item_->GetHash()));
+}
+
+const GURL& DownloadItem::GetOriginalUrl() const {
+  if (!CheckAlive())
+    return GURL::EmptyGURL();
+  return download_item_->GetOriginalUrl();
+}
+
+download::DownloadItem::TargetDisposition DownloadItem::GetTargetDisposition()
+    const {
+  if (!CheckAlive())
+    return download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
+  return download_item_->GetTargetDisposition();
+}
+
 // static
 gin::ObjectTemplateBuilder DownloadItem::GetObjectTemplateBuilder(
     v8::Isolate* isolate) {
@@ -306,7 +347,14 @@ gin::ObjectTemplateBuilder DownloadItem::GetObjectTemplateBuilder(
       .SetMethod("getLastModifiedTime", &DownloadItem::GetLastModifiedTime)
       .SetMethod("getETag", &DownloadItem::GetETag)
       .SetMethod("getStartTime", &DownloadItem::GetStartTime)
-      .SetMethod("getEndTime", &DownloadItem::GetEndTime);
+      .SetMethod("getEndTime", &DownloadItem::GetEndTime)
+      .SetMethod("getGuid", &DownloadItem::GetGuid)
+      .SetMethod("getDangerType", &DownloadItem::GetDangerType)
+      .SetMethod("getInsecureDownloadStatus",
+                 &DownloadItem::GetInsecureDownloadStatus)
+      .SetMethod("getHash", &DownloadItem::GetHash)
+      .SetMethod("getOriginalUrl", &DownloadItem::GetOriginalUrl)
+      .SetMethod("getTargetDisposition", &DownloadItem::GetTargetDisposition);
 }
 
 const gin::WrapperInfo* DownloadItem::wrapper_info() const {

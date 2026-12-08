@@ -5,7 +5,11 @@
 #ifndef ELECTRON_SHELL_BROWSER_ELECTRON_NAVIGATION_THROTTLE_H_
 #define ELECTRON_SHELL_BROWSER_ELECTRON_NAVIGATION_THROTTLE_H_
 
+#include <optional>
+
+#include "base/memory/weak_ptr.h"
 #include "content/public/browser/navigation_throttle.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 
 namespace electron {
 
@@ -26,6 +30,13 @@ class ElectronNavigationThrottle : public content::NavigationThrottle {
       override;
 
   const char* GetNameForLogging() override;
+
+ private:
+  ThrottleCheckResult MaybeCheckNavigationSafety();
+  void OnNavigationSafetyDecision(
+      std::optional<browser_apis::NavigationSafetyDecision> decision);
+
+  base::WeakPtrFactory<ElectronNavigationThrottle> weak_factory_{this};
 };
 
 }  // namespace electron

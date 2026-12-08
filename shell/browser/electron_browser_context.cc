@@ -4,6 +4,8 @@
 
 #include "shell/browser/electron_browser_context.h"
 
+#include "shell/common/gin_converters/browser_apis_converter.h"
+
 #include <algorithm>
 #include <memory>
 #include <optional>
@@ -738,6 +740,23 @@ void ElectronBrowserContext::SetSSLConfigClient(
 void ElectronBrowserContext::SetDisplayMediaRequestHandler(
     DisplayMediaRequestHandler handler) {
   display_media_request_handler_ = handler;
+}
+
+void ElectronBrowserContext::SetNavigationSafetyHandler(
+    NavigationSafetyHandler handler) {
+  navigation_safety_handler_ = std::move(handler);
+}
+
+void ElectronBrowserContext::SetDownloadPolicyHandler(
+    DownloadPolicyHandler handler) {
+  download_policy_handler_ = std::move(handler);
+}
+
+void ElectronBrowserContext::EnableHistory(bool record_webviews) {
+  if (IsOffTheRecord())
+    return;
+  history_enabled_ = true;
+  history_record_webviews_ = record_webviews;
 }
 
 void ElectronBrowserContext::DisplayMediaDeviceChosen(

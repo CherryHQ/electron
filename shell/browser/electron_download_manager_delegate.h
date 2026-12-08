@@ -5,10 +5,14 @@
 #ifndef ELECTRON_SHELL_BROWSER_ELECTRON_DOWNLOAD_MANAGER_DELEGATE_H_
 #define ELECTRON_SHELL_BROWSER_ELECTRON_DOWNLOAD_MANAGER_DELEGATE_H_
 
+#include <optional>
+#include <string>
+
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/download_manager_delegate.h"
 #include "shell/browser/ui/file_dialog.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 
 namespace content {
 class DownloadManager;
@@ -56,6 +60,17 @@ class ElectronDownloadManagerDelegate
       const std::string& download_guid,
       download::DownloadTargetCallback download_callback,
       gin_helper::Dictionary result);
+
+  void OnDownloadPolicyDecision(
+      const std::string& download_guid,
+      const base::FilePath& default_path,
+      download::DownloadTargetCallback download_callback,
+      std::optional<browser_apis::DownloadPolicyDecision> decision);
+
+  void ShowSaveDialogForDownload(
+      const std::string& download_guid,
+      const base::FilePath& default_path,
+      download::DownloadTargetCallback callback);
 
   base::FilePath last_saved_directory_;
 

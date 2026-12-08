@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "base/files/file_path.h"
+#include "base/functional/callback.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/media_stream_request.h"
@@ -22,6 +23,8 @@
 #include "services/network/public/mojom/ssl_config.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
+#include "v8/include/v8-local-handle.h"
+#include "v8/include/v8-value.h"
 
 class PrefService;
 class ValueMapPrefStore;
@@ -45,6 +48,11 @@ class SpecialStoragePolicy;
 
 namespace electron {
 
+namespace browser_apis {
+struct DownloadPolicyDetails;
+struct NavigationSafetyDetails;
+}  // namespace browser_apis
+
 class CookieChangeNotifier;
 class ElectronDownloadManagerDelegate;
 class ElectronPermissionManager;
@@ -60,6 +68,10 @@ using DisplayMediaResponseCallbackJs =
 using DisplayMediaRequestHandler =
     base::RepeatingCallback<void(const content::MediaStreamRequest&,
                                  DisplayMediaResponseCallbackJs)>;
+using NavigationSafetyHandler = base::RepeatingCallback<v8::Local<v8::Value>(
+    const browser_apis::NavigationSafetyDetails&)>;
+using DownloadPolicyHandler = base::RepeatingCallback<v8::Local<v8::Value>(
+    const browser_apis::DownloadPolicyDetails&)>;
 class ElectronBrowserContext : public content::BrowserContext {
  public:
   // disable copy
@@ -165,6 +177,20 @@ class ElectronBrowserContext : public content::BrowserContext {
                                 content::MediaResponseCallback callback);
   void SetDisplayMediaRequestHandler(DisplayMediaRequestHandler handler);
 
+  void SetNavigationSafetyHandler(NavigationSafetyHandler handler);
+  const NavigationSafetyHandler& GetNavigationSafetyHandler() const {
+    return navigation_safety_handler_;
+  }
+
+  void SetDownloadPolicyHandler(DownloadPolicyHandler handler);
+  const DownloadPolicyHandler& GetDownloadPolicyHandler() const {
+    return download_policy_handler_;
+  }
+
+  void EnableHistory(bool record_webviews);
+  bool IsHistoryEnabled() const { return history_enabled_; }
+  bool ShouldRecordWebviewHistory() const { return history_record_webviews_; }
+
   ~ElectronBrowserContext() override;
 
   // Grants |origin| access to |device|.
@@ -244,6 +270,10 @@ class ElectronBrowserContext : public content::BrowserContext {
   mojo::Remote<network::mojom::SSLConfigClient> ssl_config_client_;
 
   DisplayMediaRequestHandler display_media_request_handler_;
+  NavigationSafetyHandler navigation_safety_handler_;
+  DownloadPolicyHandler download_policy_handler_;
+  bool history_enabled_ = false;
+  bool history_record_webviews_ = true;
 
   // In-memory cache that holds objects that have been granted permissions.
   DevicePermissionMap granted_devices_;

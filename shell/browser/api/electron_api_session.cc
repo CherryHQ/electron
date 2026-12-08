@@ -69,6 +69,8 @@
 #include "shell/browser/api/electron_api_net_log.h"
 #include "shell/browser/api/electron_api_protocol.h"
 #include "shell/browser/api/electron_api_service_worker_context.h"
+#include "shell/browser/api/electron_api_session_downloads.h"
+#include "shell/browser/api/electron_api_session_history.h"
 #include "shell/browser/api/electron_api_utility_process.h"
 #include "shell/browser/api/electron_api_web_frame_main.h"
 #include "shell/browser/api/electron_api_web_request.h"
@@ -82,6 +84,7 @@
 #include "shell/browser/net/resolve_host_function.h"
 #include "shell/browser/net/resolve_proxy_helper.h"
 #include "shell/browser/session_preferences.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 #include "shell/common/gin_converters/callback_converter.h"
 #include "shell/common/gin_converters/content_converter.h"
 #include "shell/common/gin_converters/file_path_converter.h"
@@ -1366,6 +1369,51 @@ api::Cookies* Session::Cookies(v8::Isolate* isolate) {
   return cookies_;
 }
 
+api::SessionDownloads* Session::Downloads(v8::Isolate* isolate) {
+  if (!downloads_) {
+    downloads_ = SessionDownloads::Create(isolate, browser_context());
+  }
+  return downloads_;
+}
+
+api::SessionHistory* Session::History(v8::Isolate* isolate) {
+  if (!history_) {
+    history_ = SessionHistory::Create(isolate, browser_context());
+  }
+  return history_;
+}
+
+void Session::SetNavigationSafetyHandler(v8::Isolate* isolate,
+                                         v8::Local<v8::Value> val,
+                                         gin::Arguments* args) {
+  if (val->IsNull() || val->IsUndefined()) {
+    browser_context_->SetNavigationSafetyHandler(NavigationSafetyHandler());
+    return;
+  }
+  NavigationSafetyHandler handler;
+  if (!gin::ConvertFromV8(isolate, val, &handler)) {
+    args->ThrowTypeError(
+        "Navigation safety handler must be null or a function");
+    return;
+  }
+  browser_context_->SetNavigationSafetyHandler(std::move(handler));
+}
+
+void Session::SetDownloadPolicyHandler(v8::Isolate* isolate,
+                                       v8::Local<v8::Value> val,
+                                       gin::Arguments* args) {
+  if (val->IsNull() || val->IsUndefined()) {
+    browser_context_->SetDownloadPolicyHandler(DownloadPolicyHandler());
+    return;
+  }
+  DownloadPolicyHandler handler;
+  if (!gin::ConvertFromV8(isolate, val, &handler)) {
+    args->ThrowTypeError("Download policy handler must be null or a function");
+    return;
+  }
+  browser_context_->SetDownloadPolicyHandler(std::move(handler));
+}
+
 api::Extensions* Session::Extensions(v8::Isolate* isolate) {
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
   if (!extensions_)
@@ -1840,6 +1888,9 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
                  &Session::SetPermissionCheckHandler)
       .SetMethod("_setDisplayMediaRequestHandler",
                  &Session::SetDisplayMediaRequestHandler)
+      .SetMethod("setNavigationSafetyHandler",
+                 &Session::SetNavigationSafetyHandler)
+      .SetMethod("setDownloadPolicyHandler", &Session::SetDownloadPolicyHandler)
       .SetMethod("setDevicePermissionHandler",
                  &Session::SetDevicePermissionHandler)
       .SetMethod("setUSBProtectedClassesHandler",
@@ -1894,6 +1945,8 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod("clearData", &Session::ClearData)
       .SetMethod("_registerLocalAIHandler", &Session::RegisterLocalAIHandler)
       .SetProperty("cookies", &Session::Cookies)
+      .SetProperty("downloads", &Session::Downloads)
+      .SetProperty("history", &Session::History)
       .SetProperty("extensions", &Session::Extensions)
       .SetProperty("netLog", &Session::NetLog)
       .SetProperty("protocol", &Session::Protocol)
@@ -1906,6 +1959,8 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
 void Session::Trace(cppgc::Visitor* visitor) const {
   gin::Wrappable<Session>::Trace(visitor);
   visitor->Trace(cookies_);
+  visitor->Trace(downloads_);
+  visitor->Trace(history_);
   visitor->Trace(extensions_);
   visitor->Trace(protocol_);
   visitor->Trace(net_log_);

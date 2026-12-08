@@ -19,8 +19,12 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
+#include "electron/buildflags/buildflags.h"
 #include "net/base/filename_util.h"
 #include "shell/browser/api/electron_api_download_item.h"
+#include "shell/browser/api/electron_api_session_downloads.h"
+#include "shell/browser/api/electron_api_web_contents.h"
+#include "shell/browser/async_decision_helper.h"
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/browser/native_window.h"
@@ -226,51 +230,41 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
   if (!item)
     return;
 
-  NativeWindow* window = nullptr;
   content::WebContents* web_contents =
       content::DownloadItemUtils::GetWebContents(item);
-  auto* relay =
-      web_contents ? NativeWindowRelay::FromWebContents(web_contents) : nullptr;
-  if (relay)
-    window = relay->GetNativeWindow();
 
   // Show save dialog if save path was not set already on item
   base::FilePath path;
   GetItemSavePath(item, &path);
   if (path.empty()) {
-    file_dialog::DialogSettings settings;
-    GetItemSaveDialogOptions(item, &settings);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+    auto* browser_context = static_cast<ElectronBrowserContext*>(
+        download_manager_->GetBrowserContext());
+    if (browser_context && browser_context->GetDownloadPolicyHandler()) {
+      browser_apis::DownloadPolicyDetails details;
+      details.guid = item->GetGuid();
+      details.url = item->GetURL();
+      details.url_chain = item->GetUrlChain();
+      details.suggested_filename = item->GetSuggestedFilename();
+      details.mime_type = item->GetMimeType();
+      details.total_bytes = item->GetTotalBytes();
+      if (auto* api_wc = api::WebContents::From(web_contents))
+        details.web_contents_id = api_wc->ID();
+      details.danger_type = item->GetDangerType();
+      details.insecure_status = item->GetInsecureDownloadStatus();
 
-    if (!settings.parent_window)
-      settings.parent_window = window;
-    if (settings.title.empty())
-      settings.title = item->GetURL().spec();
-    if (settings.default_path.empty())
-      settings.default_path = default_path;
-
-    auto* web_preferences = WebContentsPreferences::From(web_contents);
-    const bool offscreen = !web_preferences || web_preferences->IsOffscreen();
-    settings.force_detached = offscreen;
-
-#if BUILDFLAG(IS_WIN)
-    if (settings.filters.empty()) {
-      const std::wstring extension = settings.default_path.FinalExtension();
-      if (!extension.empty()) {
-        settings.filters = FormatFilterForExtensions(
-            {base::WideToUTF8(extension)}, {""}, true, true);
-      }
+      browser_apis::InvokeAsyncDecisionHandler<
+          browser_apis::DownloadPolicyDetails,
+          browser_apis::DownloadPolicyDecision>(
+          browser_context->GetDownloadPolicyHandler(), details,
+          base::BindOnce(
+              &ElectronDownloadManagerDelegate::OnDownloadPolicyDecision,
+              weak_ptr_factory_.GetWeakPtr(), download_guid, default_path,
+              std::move(callback)));
+      return;
     }
-#endif  // BUILDFLAG(IS_WIN)
-
-    v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
-    v8::HandleScope scope(isolate);
-    gin_helper::Promise<gin_helper::Dictionary> dialog_promise(isolate);
-    auto dialog_callback = base::BindOnce(
-        &ElectronDownloadManagerDelegate::OnDownloadSaveDialogDone,
-        weak_ptr_factory_.GetWeakPtr(), download_guid, std::move(callback));
-
-    std::ignore = dialog_promise.Then(std::move(dialog_callback));
-    file_dialog::ShowSaveDialog(settings, std::move(dialog_promise));
+#endif
+    ShowSaveDialogForDownload(download_guid, default_path, std::move(callback));
   } else {
     download::DownloadTargetInfo target_info;
     target_info.target_path = path;
@@ -281,6 +275,109 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
 
     std::move(callback).Run(std::move(target_info));
   }
+}
+
+void ElectronDownloadManagerDelegate::ShowSaveDialogForDownload(
+    const std::string& download_guid,
+    const base::FilePath& default_path,
+    download::DownloadTargetCallback callback) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  ScopedAllowBlockingForElectron allow_blocking;
+
+  auto* item = download_manager_->GetDownloadByGuid(download_guid);
+  if (!item)
+    return;
+
+  NativeWindow* window = nullptr;
+  content::WebContents* web_contents =
+      content::DownloadItemUtils::GetWebContents(item);
+  if (auto* relay =
+          web_contents ? NativeWindowRelay::FromWebContents(web_contents) : nullptr)
+    window = relay->GetNativeWindow();
+
+  file_dialog::DialogSettings settings;
+  GetItemSaveDialogOptions(item, &settings);
+
+  if (!settings.parent_window)
+    settings.parent_window = window;
+  if (settings.title.empty())
+    settings.title = item->GetURL().spec();
+  if (settings.default_path.empty())
+    settings.default_path = default_path;
+
+  auto* web_preferences = WebContentsPreferences::From(web_contents);
+  const bool offscreen = !web_preferences || web_preferences->IsOffscreen();
+  settings.force_detached = offscreen;
+
+#if BUILDFLAG(IS_WIN)
+  if (settings.filters.empty()) {
+    const std::wstring extension = settings.default_path.FinalExtension();
+    if (!extension.empty()) {
+      settings.filters = FormatFilterForExtensions(
+          {base::WideToUTF8(extension)}, {""}, true, true);
+    }
+  }
+#endif  // BUILDFLAG(IS_WIN)
+
+  v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
+  v8::HandleScope scope(isolate);
+  gin_helper::Promise<gin_helper::Dictionary> dialog_promise(isolate);
+  auto dialog_callback = base::BindOnce(
+      &ElectronDownloadManagerDelegate::OnDownloadSaveDialogDone,
+      weak_ptr_factory_.GetWeakPtr(), download_guid, std::move(callback));
+
+  std::ignore = dialog_promise.Then(std::move(dialog_callback));
+  file_dialog::ShowSaveDialog(settings, std::move(dialog_promise));
+}
+
+void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
+    const std::string& download_guid,
+    const base::FilePath& default_path,
+    download::DownloadTargetCallback download_callback,
+    std::optional<browser_apis::DownloadPolicyDecision> decision) {
+  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  auto* item = download_manager_
+                   ? download_manager_->GetDownloadByGuid(download_guid)
+                   : nullptr;
+  if (!item) {
+    download::DownloadTargetInfo canceled;
+    canceled.interrupt_reason =
+        download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+    std::move(download_callback).Run(std::move(canceled));
+    return;
+  }
+
+  if (decision && decision->action == "prompt") {
+    ShowSaveDialogForDownload(
+        download_guid,
+        decision->default_path.value_or(default_path),
+        std::move(download_callback));
+    return;
+  }
+
+  if (decision && decision->action == "allow" && decision->save_path &&
+      !decision->save_path->empty()) {
+    base::FilePath save_path = *decision->save_path;
+    if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
+      api_download->SetSavePath(save_path);
+    if (decision->max_bytes && *decision->max_bytes > 0)
+      api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
+
+    download::DownloadTargetInfo target_info;
+    target_info.target_path = save_path;
+    target_info.intermediate_path = std::move(save_path);
+    target_info.target_disposition =
+        download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;
+    target_info.insecure_download_status = item->GetInsecureDownloadStatus();
+    std::move(download_callback).Run(std::move(target_info));
+    return;
+  }
+
+  item->Cancel(/*user_cancel=*/false);
+  download::DownloadTargetInfo canceled;
+  canceled.interrupt_reason =
+      download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED;
+  std::move(download_callback).Run(std::move(canceled));
 }
 
 void ElectronDownloadManagerDelegate::OnDownloadSaveDialogDone(

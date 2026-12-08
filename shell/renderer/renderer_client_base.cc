@@ -61,6 +61,11 @@
 
 #if BUILDFLAG(ENABLE_PDF_VIEWER)
 #include "components/pdf/renderer/internal_plugin_renderer_helpers.h"
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/visitedlink/common/visitedlink_common.h"
+#include "components/visitedlink/renderer/visitedlink_reader.h"
 #endif  // BUILDFLAG(ENABLE_PDF_VIEWER)
 
 #if BUILDFLAG(IS_WIN)
@@ -291,6 +296,11 @@ void RendererClientBase::RenderThreadStarted() {
 
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   spellcheck_ = std::make_unique<SpellCheck>(this);
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  visited_link_reader_ = std::make_unique<visitedlink::VisitedLinkReader>();
+  visited_link_reader_->SetIsPseudoPartitioned(true);
 #endif
 
   blink::WebCustomElement::AddEmbedderCustomElementName("webview");
@@ -753,5 +763,27 @@ void RendererClientBase::AllowGuestViewElementDefinition(
       context->GetCreationContextChecked(isolate), register_cb,
       v8::Null(isolate), 0, nullptr, base::NullCallback());
 }
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+uint64_t RendererClientBase::VisitedLinkHash(std::string_view canonical_url) {
+  return visitedlink::VisitedLinkCommon::ComputePseudoPartitionedFingerprint(
+      canonical_url);
+}
+
+uint64_t RendererClientBase::PartitionedVisitedLinkFingerprint(
+    std::string_view canonical_link_url,
+    const net::SchemefulSite& top_level_site,
+    const url::Origin& frame_origin) {
+  return visitedlink::VisitedLinkCommon::ComputePseudoPartitionedFingerprint(
+      canonical_link_url);
+}
+
+bool RendererClientBase::IsLinkVisited(uint64_t link_hash) {
+  return visited_link_reader_ && visited_link_reader_->IsVisited(link_hash);
+}
+
+void RendererClientBase::AddOrUpdateVisitedLinkSalt(const url::Origin& origin,
+                                                      uint64_t salt) {}
+#endif
 
 }  // namespace electron
