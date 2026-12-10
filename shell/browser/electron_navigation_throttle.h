@@ -35,7 +35,7 @@ class ElectronNavigationThrottle : public content::NavigationThrottle {
   ThrottleCheckResult MaybeCheckNavigationSafety();
   void OnNavigationSafetyDecision(
       std::optional<browser_apis::NavigationSafetyDecision> decision);
-  void CancelSafetyNavigation(ThrottleCheckResult result);
+  void FinishDeferredSafetyNavigation(ThrottleCheckResult result);
 
   bool in_safety_check_ = false;
   std::optional<ThrottleCheckResult> sync_safety_result_;

@@ -43,6 +43,7 @@ class DownloadItem final : public gin::Wrappable<DownloadItem>,
   const char* GetHumanReadableName() const override;
 
   // JS API, but also C++ calls it sometimes
+  void Detach();
   void SetSavePath(const base::FilePath& path);
   base::FilePath GetSavePath() const;
   file_dialog::DialogSettings GetSaveDialogOptions() const;

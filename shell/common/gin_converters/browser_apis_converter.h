@@ -27,6 +27,9 @@ class X509Certificate;
 
 namespace electron::browser_apis {
 
+bool IsValidAbsoluteSavePath(const base::FilePath& path);
+bool IsValidMaxBytes(double value);
+
 struct SecurityStateInfo {
   SecurityStateInfo();
   SecurityStateInfo(const SecurityStateInfo&);

@@ -122,6 +122,7 @@ class TabsUpdateFunction : public ExtensionFunction {
 
  private:
   ResponseAction Run() override;
+  void OnActivateTabComplete(bool ok, const std::string& error);
 
   DECLARE_EXTENSION_FUNCTION("tabs.update", TABS_UPDATE)
 };
@@ -140,6 +141,10 @@ class TabsRemoveFunction : public ExtensionFunction {
   ~TabsRemoveFunction() override = default;
 
   ResponseAction Run() override;
+  void OnTabClosed(bool ok, const std::string& error);
+
+  size_t remaining_ = 0;
+  std::string first_error_;
 
   DECLARE_EXTENSION_FUNCTION("tabs.remove", TABS_REMOVE)
 };

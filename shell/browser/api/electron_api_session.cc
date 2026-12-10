@@ -70,8 +70,6 @@
 #include "shell/browser/api/electron_api_protocol.h"
 #include "shell/browser/api/electron_api_service_worker_context.h"
 #include "shell/browser/api/electron_api_session_downloads.h"
-#include "shell/browser/api/electron_api_session_history.h"
-#include "shell/browser/api/electron_api_session_passwords.h"
 #include "shell/browser/api/electron_api_utility_process.h"
 #include "shell/browser/api/electron_api_web_frame_main.h"
 #include "shell/browser/api/electron_api_web_request.h"
@@ -120,6 +118,8 @@
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "shell/browser/api/electron_api_session_history.h"
+#include "shell/browser/api/electron_api_session_passwords.h"
 #include "shell/browser/passwords/electron_password_store.h"
 #endif
 
@@ -223,8 +223,10 @@ class ClearDataTask : public gin_helper::CleanedUpAtExit {
       BrowsingDataRemover::DataType data_type_mask,
       std::vector<url::Origin> origins,
       BrowsingDataFilterBuilder::Mode filter_mode,
-      BrowsingDataFilterBuilder::OriginMatchingMode origin_matching_mode) {
-    auto* task = new ClearDataTask(std::move(promise));
+      BrowsingDataFilterBuilder::OriginMatchingMode origin_matching_mode,
+      std::string extra_failure_message = std::string()) {
+    auto* task =
+        new ClearDataTask(std::move(promise), std::move(extra_failure_message));
 
     // This method counts as an operation. This is important so we can call
     // `OnOperationFinished` at the end of this method as a fallback if all the
@@ -302,8 +304,10 @@ class ClearDataTask : public gin_helper::CleanedUpAtExit {
         observation_{this};
   };
 
-  explicit ClearDataTask(gin_helper::Promise<void> promise)
-      : promise_(std::move(promise)) {}
+  ClearDataTask(gin_helper::Promise<void> promise,
+                std::string extra_failure_message)
+      : promise_(std::move(promise)),
+        extra_failure_message_(std::move(extra_failure_message)) {}
 
   static void StartOperation(
       ClearDataTask* task,
@@ -345,8 +349,10 @@ class ClearDataTask : public gin_helper::CleanedUpAtExit {
   }
 
   void OnTaskFinished() {
-    if (failed_data_types_ == 0ULL) {
+    if (failed_data_types_ == 0ULL && extra_failure_message_.empty()) {
       promise_.Resolve();
+    } else if (failed_data_types_ == 0ULL) {
+      promise_.RejectWithErrorMessage(extra_failure_message_);
     } else {
       v8::Isolate* isolate = promise_.isolate();
 
@@ -372,6 +378,7 @@ class ClearDataTask : public gin_helper::CleanedUpAtExit {
   int operations_running_ = 0;
   BrowsingDataRemover::DataType failed_data_types_ = 0ULL;
   gin_helper::Promise<void> promise_;
+  std::string extra_failure_message_;
   std::vector<std::unique_ptr<ClearDataOperation>> operations_;
 };
 
@@ -632,11 +639,30 @@ void Session::OnDownloadCreated(content::DownloadManager* manager,
       content::DownloadItemUtils::GetWebContents(item);
   content::RenderFrameHost* frame =
       content::DownloadItemUtils::GetRenderFrameHost(item);
+  const base::WeakPtr<ElectronBrowserContext> weak_context =
+      browser_context_->GetWeakPtr();
+  const std::string guid = item->GetGuid();
   bool prevent_default =
       Emit("will-download", handle_object, web_contents, frame);
   if (prevent_default) {
+    // Cancel synchronously so DownloadManagerImpl::OnDownloadStarted sees
+    // CANCELLED, detach the JS wrapper immediately, and defer item->Remove()
+    // out of CreateNewDownloadItemToStart() to avoid a native heap-UAF.
+    api::MarkDownloadPrevented(item);
+    handle->Detach();
     item->Cancel(true);
-    item->Remove();
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(
+            [](base::WeakPtr<ElectronBrowserContext> ctx, std::string dl_guid) {
+              if (!ctx)
+                return;
+              if (auto* mgr = ctx->GetDownloadManager()) {
+                if (auto* pending = mgr->GetDownloadByGuid(dl_guid))
+                  pending->Remove();
+              }
+            },
+            weak_context, guid));
   }
 }
 
@@ -1382,6 +1408,7 @@ api::SessionDownloads* Session::Downloads(v8::Isolate* isolate) {
   return downloads_;
 }
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 api::SessionHistory* Session::History(v8::Isolate* isolate) {
   if (!history_) {
     history_ = SessionHistory::Create(isolate, browser_context());
@@ -1395,6 +1422,7 @@ api::SessionPasswords* Session::Passwords(v8::Isolate* isolate) {
   }
   return passwords_;
 }
+#endif
 
 void Session::SetNavigationSafetyHandler(v8::Isolate* isolate,
                                          v8::Local<v8::Value> val,
@@ -1695,12 +1723,18 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
                 return;
               }
               if (!weak_context) {
-                p.Resolve();
+                if (passwords_ok) {
+                  p.Resolve();
+                } else {
+                  p.RejectWithErrorMessage("Failed to clear saved passwords");
+                }
                 return;
               }
-              ClearDataTask::Run(weak_context->GetBrowsingDataRemover(),
-                                 std::move(p), mask, std::move(origs), fmode,
-                                 omode);
+              ClearDataTask::Run(
+                  weak_context->GetBrowsingDataRemover(), std::move(p), mask,
+                  std::move(origs), fmode, omode,
+                  passwords_ok ? std::string()
+                               : "Failed to clear saved passwords");
             },
             browser_context_->GetWeakPtr(), std::move(promise), data_type_mask,
             origins, filter_mode, origin_matching_mode);
@@ -2037,8 +2071,10 @@ void Session::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod("_registerLocalAIHandler", &Session::RegisterLocalAIHandler)
       .SetProperty("cookies", &Session::Cookies)
       .SetProperty("downloads", &Session::Downloads)
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
       .SetProperty("history", &Session::History)
       .SetProperty("passwords", &Session::Passwords)
+#endif
       .SetProperty("extensions", &Session::Extensions)
       .SetProperty("netLog", &Session::NetLog)
       .SetProperty("protocol", &Session::Protocol)
@@ -2052,8 +2088,10 @@ void Session::Trace(cppgc::Visitor* visitor) const {
   gin::Wrappable<Session>::Trace(visitor);
   visitor->Trace(cookies_);
   visitor->Trace(downloads_);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   visitor->Trace(history_);
   visitor->Trace(passwords_);
+#endif
   visitor->Trace(extensions_);
   visitor->Trace(protocol_);
   visitor->Trace(net_log_);

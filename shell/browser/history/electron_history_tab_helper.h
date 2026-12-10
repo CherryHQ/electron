@@ -33,6 +33,7 @@ class ElectronHistoryTabHelper final
   void DidFinishNavigation(
       content::NavigationHandle* navigation_handle) override;
   void TitleWasSet(content::NavigationEntry* entry) override;
+  void WebContentsDestroyed() override;
 
   int num_title_changes_ = 0;
 

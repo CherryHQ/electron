@@ -27,6 +27,9 @@ namespace api {
 
 void AttachDownloadMaxBytesLimit(download::DownloadItem* item,
                                  int64_t max_bytes);
+bool ShouldBlockDownloadCompletionForMaxBytes(download::DownloadItem* item);
+void MarkDownloadPrevented(download::DownloadItem* item);
+bool IsDownloadPrevented(const download::DownloadItem* item);
 
 class SessionDownloads final : public gin::Wrappable<SessionDownloads> {
  public:

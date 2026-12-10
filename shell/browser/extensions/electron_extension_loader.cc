@@ -55,6 +55,7 @@
 #include "extensions/common/file_util.h"
 #include "extensions/common/manifest_constants.h"
 #include "extensions/common/manifest_handlers/background_info.h"
+#include "shell/browser/extensions/electron_extension_browser_host.h"
 #include "third_party/blink/public/common/service_worker/service_worker_status_code.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/skia/include/core/SkBitmap.h"
@@ -121,6 +122,32 @@ std::pair<scoped_refptr<const Extension>, std::string> LoadUnpacked(
   }
 
   return std::make_pair(extension, warnings);
+}
+
+bool ContainsSymlink(const base::FilePath& root_dir);
+
+std::pair<scoped_refptr<const Extension>, std::string> LoadCrxExtension(
+    const base::FilePath& extension_dir,
+    const ExtensionId& extension_id) {
+  if (!base::DirectoryExists(extension_dir)) {
+    return std::make_pair(nullptr, "CRX install directory not found");
+  }
+  if (ContainsSymlink(extension_dir)) {
+    return std::make_pair(nullptr,
+                          "Packed CRX archives must not contain symlinks");
+  }
+  std::u16string load_error;
+  scoped_refptr<Extension> loaded = file_util::LoadExtension(
+      extension_dir, extension_id, mojom::ManifestLocation::kInternal,
+      Extension::NO_FLAGS, &load_error);
+  if (!loaded || loaded->id() != extension_id) {
+    std::string err =
+        load_error.empty()
+            ? "Failed to load verified CRX extension"
+            : "Loading CRX extension failed: " + base::UTF16ToUTF8(load_error);
+    return std::make_pair(nullptr, std::move(err));
+  }
+  return std::make_pair(loaded, std::string());
 }
 
 void DeleteDirQuietly(const base::FilePath& dir) {
@@ -191,9 +218,11 @@ class ElectronExtensionLoader::CrxUnpackerClient
  public:
   CrxUnpackerClient(
       base::WeakPtr<ElectronExtensionLoader> weak_loader,
+      uint64_t load_seq,
       const base::FilePath& extensions_root,
       base::OnceCallback<void(const Extension*, const std::string&)> callback)
       : weak_loader_(std::move(weak_loader)),
+        load_seq_(load_seq),
         extensions_root_(extensions_root),
         callback_(std::move(callback)) {}
 
@@ -246,16 +275,9 @@ class ElectronExtensionLoader::CrxUnpackerClient
       return;
     }
 
-    std::u16string load_error;
-    scoped_refptr<Extension> loaded = file_util::LoadExtension(
-        dest_dir, extension->id(), mojom::ManifestLocation::kInternal,
-        Extension::NO_FLAGS, &load_error);
-    if (!loaded || loaded->id() != extension->id()) {
+    auto [loaded, err] = LoadCrxExtension(dest_dir, extension->id());
+    if (!loaded) {
       DeleteCrxDirectoryAndPruneParent(dest_dir, crx_root);
-      std::string err = load_error.empty()
-                            ? "Failed to load verified CRX extension"
-                            : "Loading CRX extension failed: " +
-                                  base::UTF16ToUTF8(load_error);
       PostResultToUI(nullptr, std::move(err), {}, base::FilePath());
       return;
     }
@@ -284,7 +306,7 @@ class ElectronExtensionLoader::CrxUnpackerClient
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE,
         base::BindOnce(
-            [](base::WeakPtr<ElectronExtensionLoader> weak_loader,
+            [](base::WeakPtr<ElectronExtensionLoader> weak_loader, uint64_t seq,
                base::FilePath extensions_root,
                base::OnceCallback<void(const Extension*, const std::string&)>
                    cb,
@@ -303,17 +325,18 @@ class ElectronExtensionLoader::CrxUnpackerClient
                 return;
               }
               weak_loader->FinishExtensionLoadWithRulesets(
-                  std::move(cb),
+                  seq, std::move(cb),
                   std::make_pair(std::move(extension), std::move(error)),
                   std::move(ruleset_install_prefs));
             },
-            weak_loader_, extensions_root_, std::move(callback_),
+            weak_loader_, load_seq_, extensions_root_, std::move(callback_),
             std::move(extension), std::move(error),
             std::move(ruleset_install_prefs),
             std::move(cleanup_dir_if_shutdown)));
   }
 
   base::WeakPtr<ElectronExtensionLoader> weak_loader_;
+  uint64_t load_seq_ = 0;
   base::FilePath extensions_root_;
   base::OnceCallback<void(const Extension*, const std::string&)> callback_;
 };
@@ -334,11 +357,22 @@ void ElectronExtensionLoader::LoadExtension(
     const base::FilePath& extension_dir,
     int load_flags,
     base::OnceCallback<void(const Extension*, const std::string&)> cb) {
+  const uint64_t load_seq = next_load_seq_++;
   ++inflight_loads_;
   GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
       FROM_HERE, base::BindOnce(&LoadUnpacked, extension_dir, load_flags),
-      base::BindOnce(&ElectronExtensionLoader::FinishExtensionLoad,
-                     weak_factory_.GetWeakPtr(), std::move(cb)));
+      base::BindOnce(
+          [](base::WeakPtr<ElectronExtensionLoader> weak_loader, uint64_t seq,
+             base::OnceCallback<void(const Extension*, const std::string&)> cb,
+             std::pair<scoped_refptr<const Extension>, std::string> result) {
+            if (!weak_loader) {
+              std::move(cb).Run(nullptr, "Extension loader shut down");
+              return;
+            }
+            weak_loader->FinishExtensionLoad(seq, std::move(cb),
+                                             std::move(result));
+          },
+          weak_factory_.GetWeakPtr(), load_seq, std::move(cb)));
 }
 
 void ElectronExtensionLoader::ReloadExtension(const ExtensionId& extension_id) {
@@ -369,12 +403,38 @@ void ElectronExtensionLoader::UnloadExtension(
   }
   if (inflight_loads_ > 0 &&
       reason == extensions::UnloadedExtensionReason::UNINSTALL) {
-    removed_during_load_.insert(extension_id);
+    uninstalled_before_seq_[extension_id] = next_load_seq_;
   }
   if (reason == extensions::UnloadedExtensionReason::UNINSTALL) {
     if (existing) {
       extension_registrar_->UninstallExtension(
           extension_id, extensions::UNINSTALL_REASON_USER_INITIATED, nullptr);
+    } else {
+      auto* prefs = ExtensionPrefs::Get(browser_context_);
+      auto info =
+          prefs ? prefs->GetInstalledExtensionInfo(extension_id) : std::nullopt;
+      base::FilePath crx_root = browser_context_->GetPath()
+                                    .AppendASCII(kInstallDirectoryName)
+                                    .AppendASCII("crx");
+      if (info) {
+        prefs->OnExtensionUninstalled(extension_id, info->extension_location,
+                                      /*external_uninstall=*/false);
+        if (!info->extension_path.empty() &&
+            crx_root.IsParent(info->extension_path)) {
+          GetExtensionFileTaskRunner()->PostTask(
+              FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
+                                        info->extension_path, crx_root));
+        }
+      }
+      if (crx_file::id_util::IdIsValid(extension_id)) {
+        GetExtensionFileTaskRunner()->PostTask(
+            FROM_HERE, base::BindOnce(&DeleteDirQuietly,
+                                      crx_root.AppendASCII(extension_id)));
+      }
+      if (auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+              browser_context_)) {
+        host->ClearExtensionState(extension_id);
+      }
     }
     return;
   }
@@ -385,9 +445,10 @@ void ElectronExtensionLoader::InstallCrx(
     const base::FilePath& crx_path,
     const base::FilePath& extensions_root,
     base::OnceCallback<void(const Extension*, const std::string&)> cb) {
+  const uint64_t load_seq = next_load_seq_++;
   ++inflight_loads_;
   auto client = base::MakeRefCounted<CrxUnpackerClient>(
-      weak_factory_.GetWeakPtr(), extensions_root, std::move(cb));
+      weak_factory_.GetWeakPtr(), load_seq, extensions_root, std::move(cb));
   auto unpacker = base::MakeRefCounted<SandboxedUnpacker>(
       mojom::ManifestLocation::kInternal, Extension::NO_FLAGS, extensions_root,
       GetExtensionFileTaskRunner(), client.get());
@@ -436,20 +497,42 @@ bool ElectronExtensionLoader::IsExtensionEnabled(
 }
 
 void ElectronExtensionLoader::FinishExtensionLoad(
+    uint64_t load_seq,
     base::OnceCallback<void(const Extension*, const std::string&)> cb,
     std::pair<scoped_refptr<const Extension>, std::string> result) {
-  FinishExtensionLoadWithRulesets(std::move(cb), std::move(result), {});
+  FinishExtensionLoadWithRulesets(load_seq, std::move(cb), std::move(result),
+                                  {});
 }
 
 void ElectronExtensionLoader::FinishExtensionLoadWithRulesets(
+    uint64_t load_seq,
     base::OnceCallback<void(const Extension*, const std::string&)> cb,
     std::pair<scoped_refptr<const Extension>, std::string> result,
     base::DictValue ruleset_install_prefs) {
   scoped_refptr<const Extension> extension = result.first;
-  base::OnceClosure add_extension =
-      base::BindOnce(&ElectronExtensionLoader::AddLoadedExtension,
-                     weak_factory_.GetWeakPtr(), std::move(cb), extension,
-                     result.second, std::move(ruleset_install_prefs));
+  base::FilePath crx_root = browser_context_->GetPath()
+                                .AppendASCII(kInstallDirectoryName)
+                                .AppendASCII("crx");
+  base::OnceClosure add_extension = base::BindOnce(
+      [](base::WeakPtr<ElectronExtensionLoader> weak_loader, uint64_t seq,
+         base::FilePath crx_root_dir,
+         base::OnceCallback<void(const Extension*, const std::string&)> done,
+         scoped_refptr<const Extension> ext, std::string warnings,
+         base::DictValue prefs_dict) {
+        if (!weak_loader) {
+          if (ext && crx_root_dir.IsParent(ext->path())) {
+            GetExtensionFileTaskRunner()->PostTask(
+                FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
+                                          ext->path(), crx_root_dir));
+          }
+          std::move(done).Run(nullptr, "Extension loader shut down");
+          return;
+        }
+        weak_loader->AddLoadedExtension(seq, std::move(done), std::move(ext),
+                                        warnings, std::move(prefs_dict));
+      },
+      weak_factory_.GetWeakPtr(), load_seq, crx_root, std::move(cb), extension,
+      result.second, std::move(ruleset_install_prefs));
 
   // A worker registered by a previous launch keeps running the script it was
   // registered with, and the extension's files can change between launches
@@ -475,14 +558,20 @@ void ElectronExtensionLoader::FinishExtensionLoadWithRulesets(
 }
 
 void ElectronExtensionLoader::AddLoadedExtension(
+    uint64_t load_seq,
     base::OnceCallback<void(const Extension*, const std::string&)> cb,
     scoped_refptr<const Extension> extension,
     const std::string& error_or_warnings,
     base::DictValue ruleset_install_prefs) {
-  const bool was_removed =
-      extension && removed_during_load_.erase(extension->id()) > 0;
+  bool was_removed = false;
+  if (extension) {
+    if (auto it = uninstalled_before_seq_.find(extension->id());
+        it != uninstalled_before_seq_.end() && load_seq < it->second) {
+      was_removed = true;
+    }
+  }
   if (inflight_loads_ > 0 && --inflight_loads_ == 0)
-    removed_during_load_.clear();
+    uninstalled_before_seq_.clear();
 
   if (was_removed) {
     base::FilePath crx_root = browser_context_->GetPath()
@@ -609,7 +698,7 @@ void ElectronExtensionLoader::FinishExtensionReload(
     const ExtensionId& old_extension_id,
     std::pair<scoped_refptr<const Extension>, std::string> result) {
   scoped_refptr<const Extension> extension = result.first;
-  if (extension) {
+  if (extension && extension->id() == old_extension_id) {
     extension_registrar_->AddExtension(extension);
   }
 }
@@ -664,14 +753,44 @@ void ElectronExtensionLoader::DoLoadExtensionForReload(
     const base::FilePath& path) {
   CHECK(!path.empty());
 
-  // TODO(nornagon): we should save whether file access was granted
-  // when loading this extension and retain it here. As is, reloading an
-  // extension will cause the file access permission to be dropped.
-  int load_flags = Extension::FOLLOW_SYMLINKS_ANYWHERE;
-  GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
-      FROM_HERE, base::BindOnce(&LoadUnpacked, path, load_flags),
-      base::BindOnce(&ElectronExtensionLoader::FinishExtensionReload,
-                     weak_factory_.GetWeakPtr(), extension_id));
+  base::FilePath crx_root = browser_context_->GetPath()
+                                .AppendASCII(kInstallDirectoryName)
+                                .AppendASCII("crx");
+  bool is_crx = crx_root.IsParent(path);
+  if (!is_crx) {
+    if (auto* registry = ExtensionRegistry::Get(browser_context_)) {
+      if (const Extension* installed =
+              registry->GetInstalledExtension(extension_id);
+          installed &&
+          installed->location() == mojom::ManifestLocation::kInternal) {
+        is_crx = true;
+      }
+    }
+  }
+  if (!is_crx) {
+    if (auto* prefs = ExtensionPrefs::Get(browser_context_)) {
+      auto info = prefs->GetInstalledExtensionInfo(extension_id);
+      if (info &&
+          info->extension_location == mojom::ManifestLocation::kInternal)
+        is_crx = true;
+    }
+  }
+
+  if (is_crx) {
+    GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&LoadCrxExtension, path, extension_id),
+        base::BindOnce(&ElectronExtensionLoader::FinishExtensionReload,
+                       weak_factory_.GetWeakPtr(), extension_id));
+  } else {
+    // TODO(nornagon): we should save whether file access was granted
+    // when loading this extension and retain it here. As is, reloading an
+    // extension will cause the file access permission to be dropped.
+    int load_flags = Extension::FOLLOW_SYMLINKS_ANYWHERE;
+    GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
+        FROM_HERE, base::BindOnce(&LoadUnpacked, path, load_flags),
+        base::BindOnce(&ElectronExtensionLoader::FinishExtensionReload,
+                       weak_factory_.GetWeakPtr(), extension_id));
+  }
   did_schedule_reload_ = true;
 }
 

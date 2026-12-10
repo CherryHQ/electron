@@ -32,6 +32,9 @@ namespace electron::api {
 namespace {
 
 const void* kDownloadMaxBytesKey = &kDownloadMaxBytesKey;
+const void* kDownloadPreventedKey = &kDownloadPreventedKey;
+
+struct PreventedDownloadMarker : base::SupportsUserData::Data {};
 
 class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
                                  private download::DownloadItem::Observer {
@@ -51,6 +54,20 @@ class DownloadMaxBytesEnforcer : public base::SupportsUserData::Data,
     item_ = item;
     if (!observation_.IsObservingSource(item))
       observation_.Observe(item);
+  }
+
+  bool ShouldBlockCompletion(download::DownloadItem* item) {
+    if (!item || max_bytes_ <= 0)
+      return false;
+    item_ = item;
+    if (cancelling_)
+      return true;
+    if (item->GetReceivedBytes() > max_bytes_ ||
+        (item->GetTotalBytes() > 0 && item->GetTotalBytes() > max_bytes_)) {
+      CheckLimit(/*in_observer=*/true);
+      return true;
+    }
+    return false;
   }
 
   void ClampMaxBytes(int64_t max_bytes) {
@@ -139,6 +156,25 @@ void AttachDownloadMaxBytesLimit(download::DownloadItem* item,
   raw_enforcer->CheckLimit();
 }
 
+bool ShouldBlockDownloadCompletionForMaxBytes(download::DownloadItem* item) {
+  if (!item)
+    return false;
+  auto* existing = static_cast<DownloadMaxBytesEnforcer*>(
+      item->GetUserData(kDownloadMaxBytesKey));
+  return existing && existing->ShouldBlockCompletion(item);
+}
+
+void MarkDownloadPrevented(download::DownloadItem* item) {
+  if (item) {
+    item->SetUserData(kDownloadPreventedKey,
+                      std::make_unique<PreventedDownloadMarker>());
+  }
+}
+
+bool IsDownloadPrevented(const download::DownloadItem* item) {
+  return item && item->GetUserData(kDownloadPreventedKey) != nullptr;
+}
+
 gin::WrapperInfo SessionDownloads::kWrapperInfo =
     electron::MakeWrapperInfo(electron::kElectronSessionDownloads);
 
@@ -179,6 +215,8 @@ v8::Local<v8::Value> SessionDownloads::GetAll(v8::Isolate* isolate) const {
       manager->GetAllDownloads(&downloads);
       v8_items.reserve(downloads.size());
       for (download::DownloadItem* item : downloads) {
+        if (IsDownloadPrevented(item))
+          continue;
         if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
           v8::Local<v8::Value> v8_item;
           if (gin::TryConvertToV8(isolate, api_item, &v8_item))
@@ -196,6 +234,8 @@ v8::Local<v8::Value> SessionDownloads::GetByGuid(
   if (browser_context_) {
     if (auto* manager = browser_context_->GetDownloadManager()) {
       if (download::DownloadItem* item = manager->GetDownloadByGuid(guid)) {
+        if (IsDownloadPrevented(item))
+          return v8::Null(isolate);
         if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
           v8::Local<v8::Value> out;
           if (gin::TryConvertToV8(isolate, api_item, &out))

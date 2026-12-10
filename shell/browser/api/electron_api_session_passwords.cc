@@ -166,8 +166,13 @@ v8::Local<v8::Promise> SessionPasswords::ListSummaries(v8::Isolate* isolate,
       std::move(origin_filter),
       base::BindOnce(
           [](gin_helper::Promise<std::vector<passwords::CredentialSummary>> p,
-             std::vector<passwords::CredentialSummary> items) {
-            p.Resolve(std::move(items));
+             base::expected<std::vector<passwords::CredentialSummary>,
+                            std::string> items) {
+            if (!items.has_value()) {
+              p.RejectWithErrorMessage(items.error());
+              return;
+            }
+            p.Resolve(std::move(*items));
           },
           std::move(promise)));
   return handle;
@@ -290,7 +295,9 @@ v8::Local<v8::Promise> SessionPasswords::ImportEntries(v8::Isolate* isolate,
 
   auto* store = passwords::ElectronPasswordStore::Get(browser_context_.get());
   if (!store) {
-    promise.Resolve(passwords::PasswordImportResult{});
+    passwords::PasswordImportResult result;
+    result.skipped = static_cast<int>(entries.size());
+    promise.Resolve(result);
     return handle;
   }
 

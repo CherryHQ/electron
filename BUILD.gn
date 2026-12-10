@@ -863,6 +863,10 @@ source_set("electron_lib") {
     }
   }
 
+  if (enable_cherry_browser_apis) {
+    sources += filenames.lib_sources_cherry_browser_apis
+  }
+
   if (enable_electron_extensions) {
     sources += filenames.lib_sources_extensions
     deps += [

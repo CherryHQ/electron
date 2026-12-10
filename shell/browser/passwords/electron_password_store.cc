@@ -131,6 +131,17 @@ class ElectronPasswordStore::OneShotConsumer final
     return weak_factory_.GetWeakPtr();
   }
 
+  void CancelForShutdown() {
+    weak_factory_.InvalidateWeakPtrs();
+    auto cb = std::move(callback_);
+    if (cb) {
+      std::move(cb).Run(
+          base::unexpected(password_manager::PasswordStoreBackendError(
+              password_manager::PasswordStoreBackendErrorType::
+                  kUncategorized)));
+    }
+  }
+
   void OnGetPasswordStoreResultsOrErrorFrom(
       password_manager::PasswordStoreInterface* store,
       base::expected<std::vector<password_manager::StoredCredential>,
@@ -202,7 +213,14 @@ ElectronPasswordStore::~ElectronPasswordStore() {
 void ElectronPasswordStore::Shutdown() {
   prefs_ = nullptr;
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  auto pending = std::move(pending_consumers_);
   pending_consumers_.clear();
+  for (const auto& consumer : pending) {
+    consumer->CancelForShutdown();
+  }
+  pending.clear();
+  blocked_origins_refresh_pending_ = false;
+  blocked_origins_refresh_dirty_ = false;
   if (store_) {
     store_->RemoveObserver(this);
     store_->ShutdownOnUIThread();
@@ -345,7 +363,32 @@ void ElectronPasswordStore::RefreshBlockedOrigins(
 void ElectronPasswordStore::OnLoginsChanged(
     password_manager::PasswordStoreInterface* store,
     const password_manager::PasswordStoreChangeList& changes) {
-  FetchAllLogins(base::DoNothing());
+  const bool any_blocked_change = std::any_of(
+      changes.begin(), changes.end(),
+      [](const auto& change) { return change.credential().blocked_by_user; });
+  if (!any_blocked_change)
+    return;
+  if (blocked_origins_refresh_pending_) {
+    blocked_origins_refresh_dirty_ = true;
+    return;
+  }
+  blocked_origins_refresh_pending_ = true;
+  blocked_origins_refresh_dirty_ = false;
+  FetchAllLogins(
+      base::BindOnce(&ElectronPasswordStore::OnBlockedOriginsRefreshed,
+                     weak_factory_.GetWeakPtr()));
+}
+
+void ElectronPasswordStore::OnBlockedOriginsRefreshed(
+    FetchResult /*result_or_error*/) {
+  blocked_origins_refresh_pending_ = false;
+  if (blocked_origins_refresh_dirty_) {
+    blocked_origins_refresh_dirty_ = false;
+    blocked_origins_refresh_pending_ = true;
+    FetchAllLogins(
+        base::BindOnce(&ElectronPasswordStore::OnBlockedOriginsRefreshed,
+                       weak_factory_.GetWeakPtr()));
+  }
 }
 
 void ElectronPasswordStore::OnLoginsRetained(
@@ -357,25 +400,27 @@ void ElectronPasswordStore::OnLoginsRetained(
 
 void ElectronPasswordStore::ListSummaries(
     std::optional<std::string> origin_filter,
-    base::OnceCallback<void(std::vector<CredentialSummary>)> callback) {
+    base::OnceCallback<void(base::expected<std::vector<CredentialSummary>,
+                                           std::string>)> callback) {
   std::string normalized_filter;
   if (origin_filter) {
     normalized_filter = NormalizeOrigin(*origin_filter);
     if (normalized_filter.empty()) {
-      std::move(callback).Run({});
+      std::move(callback).Run(std::vector<CredentialSummary>{});
       return;
     }
   }
 
   FetchAllLogins(base::BindOnce(
       [](std::string filter,
-         base::OnceCallback<void(std::vector<CredentialSummary>)> cb,
+         base::OnceCallback<void(
+             base::expected<std::vector<CredentialSummary>, std::string>)> cb,
          FetchResult result_or_error) {
-        std::vector<CredentialSummary> result;
         if (!result_or_error.has_value()) {
-          std::move(cb).Run(std::move(result));
+          std::move(cb).Run(base::unexpected("Failed to list saved passwords"));
           return;
         }
+        std::vector<CredentialSummary> result;
         const auto& creds = result_or_error.value();
         result.reserve(creds.size());
         for (const auto& cred : creds) {
@@ -802,6 +847,14 @@ void ElectronPasswordStore::EnsureStoreForClearIfPresent(
               std::move(cb).Run(ClearStoreStatus::kError);
               return;
             }
+            if (self->store_) {
+              std::move(cb).Run(ClearStoreStatus::kReady);
+              return;
+            }
+            if (self->init_started_) {
+              std::move(cb).Run(ClearStoreStatus::kError);
+              return;
+            }
             if (probe_state == 0) {
               std::move(cb).Run(ClearStoreStatus::kNothingToClear);
               return;
@@ -958,8 +1011,9 @@ void ElectronPasswordStore::ClearExceptOrigins(
 
 void ElectronPasswordStore::ListSummaries(
     std::optional<std::string> origin_filter,
-    base::OnceCallback<void(std::vector<CredentialSummary>)> callback) {
-  std::move(callback).Run({});
+    base::OnceCallback<void(base::expected<std::vector<CredentialSummary>,
+                                           std::string>)> callback) {
+  std::move(callback).Run(std::vector<CredentialSummary>{});
 }
 
 void ElectronPasswordStore::GetSecret(

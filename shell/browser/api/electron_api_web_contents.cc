@@ -131,12 +131,11 @@
 #include "shell/browser/electron_permission_manager.h"
 #include "shell/browser/file_select_helper.h"
 #include "shell/browser/file_system_access/file_system_access_web_contents_helper.h"
-#include "shell/browser/history/electron_history_tab_helper.h"
 #include "shell/browser/native_window.h"
 #include "shell/browser/osr/osr_render_widget_host_view.h"
 #include "shell/browser/osr/osr_web_contents_view.h"
-#include "shell/browser/passwords/electron_password_store.h"
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "shell/browser/history/electron_history_tab_helper.h"
 #include "shell/browser/passwords/electron_password_manager_client.h"
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "shell/browser/preload_script.h"
@@ -165,6 +164,7 @@
 #include "shell/common/electron_constants.h"
 #include "shell/common/gin_converters/base_converter.h"
 #include "shell/common/gin_converters/blink_converter.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 #include "shell/common/gin_converters/callback_converter.h"
 #include "shell/common/gin_converters/content_converter.h"
 #include "shell/common/gin_converters/file_path_converter.h"
@@ -3508,8 +3508,9 @@ v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
   }
 
   std::map<std::string, std::string> headers;
-  if (options.Has("headers")) {
-    if (!options.Get("headers", &headers)) {
+  v8::Local<v8::Value> headers_val;
+  if (options.Get("headers", &headers_val) && !headers_val->IsUndefined()) {
+    if (!gin::ConvertFromV8(isolate, headers_val, &headers)) {
       promise.RejectWithErrorMessage(
           "Invalid value for headers - must be an object");
       return handle;
@@ -3534,9 +3535,11 @@ v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
   }
 
   base::FilePath save_path;
-  if (options.Has("savePath")) {
-    if (!options.Get("savePath", &save_path) || save_path.empty() ||
-        !save_path.IsAbsolute() || save_path.ReferencesParent()) {
+  v8::Local<v8::Value> save_path_val;
+  if (options.Get("savePath", &save_path_val) &&
+      !save_path_val->IsUndefined()) {
+    if (!gin::ConvertFromV8(isolate, save_path_val, &save_path) ||
+        !browser_apis::IsValidAbsoluteSavePath(save_path)) {
       promise.RejectWithErrorMessage(
           "options.savePath must be an absolute path without '..'");
       return handle;
@@ -3544,15 +3547,21 @@ v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
   }
 
   bool prompt = false;
-  options.Get("prompt", &prompt);
+  v8::Local<v8::Value> prompt_val;
+  if (options.Get("prompt", &prompt_val) && !prompt_val->IsUndefined()) {
+    if (!gin::ConvertFromV8(isolate, prompt_val, &prompt)) {
+      promise.RejectWithErrorMessage("options.prompt must be a boolean");
+      return handle;
+    }
+  }
 
   int64_t max_bytes = 0;
-  if (options.Has("maxBytes")) {
+  v8::Local<v8::Value> max_bytes_val;
+  if (options.Get("maxBytes", &max_bytes_val) &&
+      !max_bytes_val->IsUndefined()) {
     double max_bytes_double = 0;
-    if (!options.Get("maxBytes", &max_bytes_double) ||
-        !std::isfinite(max_bytes_double) || max_bytes_double <= 0 ||
-        max_bytes_double >
-            static_cast<double>(std::numeric_limits<int64_t>::max())) {
+    if (!gin::ConvertFromV8(isolate, max_bytes_val, &max_bytes_double) ||
+        !browser_apis::IsValidMaxBytes(max_bytes_double)) {
       promise.RejectWithErrorMessage(
           "options.maxBytes must be a finite positive integer");
       return handle;
@@ -3698,9 +3707,26 @@ v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
   }
 
   std::optional<int> frame_id;
-  int raw_frame_id = 0;
-  if (dict.Get("frameId", &raw_frame_id))
-    frame_id = raw_frame_id;
+  std::optional<int> process_id;
+  v8::Local<v8::Value> frame_id_val;
+  if (dict.Get("frameId", &frame_id_val) && !frame_id_val->IsUndefined()) {
+    std::vector<int> frame_pair;
+    int raw_frame_id = 0;
+    if (frame_id_val->IsArray() &&
+        gin::ConvertFromV8(isolate, frame_id_val, &frame_pair) &&
+        frame_pair.size() == 2) {
+      process_id = frame_pair[0];
+      frame_id = frame_pair[1];
+    } else if (gin::ConvertFromV8(isolate, frame_id_val, &raw_frame_id)) {
+      frame_id = raw_frame_id;
+      int raw_process_id = 0;
+      if (dict.Get("processId", &raw_process_id))
+        process_id = raw_process_id;
+    } else {
+      resolve_reason(std::move(promise), false, "no_login_form");
+      return handle;
+    }
+  }
   bool submit = false;
   dict.Get("submit", &submit);
 
@@ -3718,13 +3744,29 @@ v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
   }
 
   content::RenderFrameHost* target_rfh = nullptr;
-  if (frame_id) {
+  if (frame_id && process_id) {
+    if (auto* candidate =
+            content::RenderFrameHost::FromID(*process_id, *frame_id);
+        candidate &&
+        content::WebContents::FromRenderFrameHost(candidate) == wc &&
+        candidate->GetOutermostMainFrame() == wc->GetPrimaryMainFrame()) {
+      target_rfh = candidate;
+    }
+  } else if (frame_id) {
     if (auto* main_rfh = wc->GetPrimaryMainFrame()) {
-      main_rfh->ForEachRenderFrameHost([&](content::RenderFrameHost* rfh) {
-        if (!target_rfh && rfh->GetRoutingID() == *frame_id) {
-          target_rfh = rfh;
-        }
-      });
+      if (auto* same_process = content::RenderFrameHost::FromID(
+              main_rfh->GetProcess()->GetID(), *frame_id);
+          same_process &&
+          content::WebContents::FromRenderFrameHost(same_process) == wc &&
+          same_process->GetOutermostMainFrame() == main_rfh) {
+        target_rfh = same_process;
+      } else {
+        main_rfh->ForEachRenderFrameHost([&](content::RenderFrameHost* rfh) {
+          if (!target_rfh && rfh->GetRoutingID() == *frame_id) {
+            target_rfh = rfh;
+          }
+        });
+      }
     }
   } else {
     target_rfh = wc->GetPrimaryMainFrame();

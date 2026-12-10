@@ -61,14 +61,23 @@ ElectronNavigationThrottle::WillStartRequest() {
     is_renderer_initiated = rfh_impl && rfh_impl->web_ui();
   }
 
+  const base::WeakPtr<ElectronNavigationThrottle> weak_self =
+      weak_factory_.GetWeakPtr();
+
   if (is_renderer_initiated &&
       api_contents->EmitNavigationEvent("will-frame-navigate", handle)) {
     return CANCEL;
   }
+  if (!weak_self)
+    return CANCEL_AND_IGNORE;
+
   if (is_renderer_initiated && handle->IsInMainFrame() &&
       api_contents->EmitNavigationEvent("will-navigate", handle)) {
     return CANCEL;
   }
+  if (!weak_self)
+    return CANCEL_AND_IGNORE;
+
   return MaybeCheckNavigationSafety();
 }
 
@@ -88,9 +97,15 @@ ElectronNavigationThrottle::WillRedirectRequest() {
     return PROCEED;
   }
 
+  const base::WeakPtr<ElectronNavigationThrottle> weak_self =
+      weak_factory_.GetWeakPtr();
+
   if (api_contents->EmitNavigationEvent("will-redirect", handle)) {
     return CANCEL;
   }
+  if (!weak_self)
+    return CANCEL_AND_IGNORE;
+
   return MaybeCheckNavigationSafety();
 }
 
@@ -108,7 +123,7 @@ ElectronNavigationThrottle::MaybeCheckNavigationSafety() {
   if (!browser_context)
     return PROCEED;
 
-  const auto& handler = browser_context->GetNavigationSafetyHandler();
+  auto handler = browser_context->GetNavigationSafetyHandler();
   if (!handler)
     return PROCEED;
 
@@ -120,12 +135,16 @@ ElectronNavigationThrottle::MaybeCheckNavigationSafety() {
   if (auto origin = handle->GetInitiatorOrigin())
     details.initiator_origin = origin->Serialize();
 
+  const base::WeakPtr<ElectronNavigationThrottle> weak_self =
+      weak_factory_.GetWeakPtr();
   in_safety_check_ = true;
   sync_safety_result_.reset();
-  handler.Run(details,
-              base::BindOnce(
-                  &ElectronNavigationThrottle::OnNavigationSafetyDecision,
-                  weak_factory_.GetWeakPtr()));
+  handler.Run(
+      details,
+      base::BindOnce(&ElectronNavigationThrottle::OnNavigationSafetyDecision,
+                     weak_self));
+  if (!weak_self)
+    return CANCEL_AND_IGNORE;
   in_safety_check_ = false;
   if (sync_safety_result_.has_value()) {
     ThrottleCheckResult sync_result =
@@ -137,8 +156,9 @@ ElectronNavigationThrottle::MaybeCheckNavigationSafety() {
     // CANCELING while FrameTreeNode::ResetNavigationRequest() is unwinding.
     content::GetUIThreadTaskRunner({})->PostTask(
         FROM_HERE,
-        base::BindOnce(&ElectronNavigationThrottle::CancelSafetyNavigation,
-                       weak_factory_.GetWeakPtr(), sync_result));
+        base::BindOnce(
+            &ElectronNavigationThrottle::FinishDeferredSafetyNavigation,
+            weak_factory_.GetWeakPtr(), sync_result));
     return DEFER;
   }
   return DEFER;
@@ -147,9 +167,13 @@ ElectronNavigationThrottle::MaybeCheckNavigationSafety() {
 #endif
 }
 
-void ElectronNavigationThrottle::CancelSafetyNavigation(
+void ElectronNavigationThrottle::FinishDeferredSafetyNavigation(
     ThrottleCheckResult result) {
-  CancelDeferredNavigation(result);
+  if (result.action() == PROCEED) {
+    Resume();
+  } else {
+    CancelDeferredNavigation(result);
+  }
 }
 
 void ElectronNavigationThrottle::OnNavigationSafetyDecision(
@@ -162,8 +186,8 @@ void ElectronNavigationThrottle::OnNavigationSafetyDecision(
   ThrottleCheckResult result = PROCEED;
   if (!decision || decision->action == "block") {
     if (contents && is_primary_main) {
-      browser_apis::WebContentsSecurityOverride::ClearPendingThreatForNavigation(
-          contents, handle->GetNavigationId());
+      browser_apis::WebContentsSecurityOverride::
+          ClearPendingThreatForNavigation(contents, handle->GetNavigationId());
     }
     result = CANCEL_AND_IGNORE;
   } else if (decision->action == "warn") {
@@ -185,17 +209,23 @@ void ElectronNavigationThrottle::OnNavigationSafetyDecision(
     return;
   }
 
-  if (result.action() == PROCEED) {
-    Resume();
-  } else {
-    CancelDeferredNavigation(result);
-  }
+  // Defer by one UI tick even after DEFER so microtask drains inside a
+  // re-entrant DidStopLoading() never settle NavigationRequest mid-unwind.
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &ElectronNavigationThrottle::FinishDeferredSafetyNavigation,
+          weak_factory_.GetWeakPtr(), result));
 #else
   if (in_safety_check_) {
     sync_safety_result_ = PROCEED;
     return;
   }
-  Resume();
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &ElectronNavigationThrottle::FinishDeferredSafetyNavigation,
+          weak_factory_.GetWeakPtr(), PROCEED));
 #endif
 }
 
