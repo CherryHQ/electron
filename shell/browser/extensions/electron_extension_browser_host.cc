@@ -11,6 +11,7 @@
 #include "base/base64.h"
 #include "base/functional/bind.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -175,8 +176,10 @@ class ElectronExtensionBrowserHost::TabObserver
         !navigation_handle->HasCommitted()) {
       return;
     }
-    host_->NotifyTabUpdated(web_contents(), "loading",
-                            navigation_handle->GetURL().spec(), std::nullopt);
+    host_->NotifyTabUpdated(
+        web_contents(),
+        navigation_handle->IsSameDocument() ? std::string() : "loading",
+        navigation_handle->GetURL().spec(), std::nullopt);
   }
 
   void DidStopLoading() override {
@@ -251,7 +254,7 @@ void ElectronExtensionBrowserHost::OnExtensionUnloaded(
     content::BrowserContext* browser_context,
     const Extension* extension,
     UnloadedExtensionReason reason) {
-  if (extension && reason == UnloadedExtensionReason::UNINSTALL)
+  if (extension)
     icon_caches_.erase(extension->id());
 }
 
@@ -373,6 +376,15 @@ void ElectronExtensionBrowserHost::UnregisterTab(content::WebContents* wc) {
     tab_id = api_wc->ID();
   }
   tabs_.erase(it);
+  if (auto* granter = ActiveTabPermissionGranter::FromWebContents(wc)) {
+    if (auto* registry = shutting_down_
+                             ? nullptr
+                             : ExtensionRegistry::Get(browser_context_)) {
+      for (const auto& extension : registry->GenerateInstalledExtensionsSet()) {
+        granter->ClearActiveExtensionAndNotify(extension->id());
+      }
+    }
+  }
   if (tab_id >= 0) {
     ClearTabState(tab_id);
     if (auto* router =
@@ -569,9 +581,10 @@ ExtensionActionState ElectronExtensionBrowserHost::GetActionState(
   if (auto* action_manager = ExtensionActionManager::Get(browser_context_)) {
     if (ExtensionAction* action =
             action_manager->GetExtensionAction(*extension)) {
-      std::string title = action->GetTitle(query_tab_id);
-      if (!title.empty())
-        state.title = std::move(title);
+      if (action->HasTitle(query_tab_id) ||
+          action->HasTitle(ExtensionAction::kDefaultTabId)) {
+        state.title = action->GetTitle(query_tab_id);
+      }
       state.badge_text = action->GetExplicitlySetBadgeText(query_tab_id);
       if (action->HasBadgeBackgroundColor(query_tab_id) ||
           action->HasBadgeBackgroundColor(ExtensionAction::kDefaultTabId)) {
@@ -615,7 +628,8 @@ void ElectronExtensionBrowserHost::SetActionTitle(const Extension* extension,
       action_manager ? action_manager->GetExtensionAction(*extension) : nullptr;
   if (!action)
     return;
-  std::string bounded = title.substr(0, kMaxActionTitleBytes);
+  std::string bounded(
+      base::TruncateUTF8ToByteSize(title, kMaxActionTitleBytes));
   action->SetTitle(tab_id >= 0 ? tab_id : ExtensionAction::kDefaultTabId,
                    bounded);
   NotifyActionUpdated(extension, tab_id);
@@ -660,7 +674,8 @@ void ElectronExtensionBrowserHost::SetActionBadgeText(
     else
       action->SetBadgeText(ExtensionAction::kDefaultTabId, std::string());
   } else {
-    action->SetBadgeText(target_tab, text->substr(0, kMaxBadgeTextBytes));
+    action->SetBadgeText(target_tab, std::string(base::TruncateUTF8ToByteSize(
+                                         *text, kMaxBadgeTextBytes)));
   }
   NotifyActionUpdated(extension, tab_id);
 }
@@ -732,6 +747,7 @@ void ElectronExtensionBrowserHost::SetActionIcon(const Extension* extension,
     cache.per_tab_icon_data_urls[tab_id] = std::move(data_url);
   } else {
     cache.default_icon_requested = true;
+    cache.default_icon_explicitly_set = true;
     cache.default_icon_data_url = std::move(data_url);
   }
   NotifyActionUpdated(extension, tab_id);
@@ -768,22 +784,27 @@ std::optional<std::string> ElectronExtensionBrowserHost::TriggerAction(
   if (!registry || !registry->enabled_extensions().Contains(extension->id()))
     return std::nullopt;
 
-  ExtensionActionState state = GetActionState(extension, tab_id);
+  content::WebContents* target_wc = nullptr;
+  int resolved_tab_id = -1;
+  if (tab_id >= 0) {
+    auto* api_wc = GetElectronTabById(tab_id, browser_context_);
+    if (!api_wc || !api_wc->web_contents())
+      return std::nullopt;
+    target_wc = api_wc->web_contents();
+    resolved_tab_id = api_wc->ID();
+  } else {
+    target_wc = GetActiveTab();
+    if (target_wc) {
+      if (auto* api_wc = electron::api::WebContents::From(target_wc))
+        resolved_tab_id = api_wc->ID();
+    }
+  }
+
+  ExtensionActionState state = GetActionState(extension, resolved_tab_id);
   if (!state.enabled)
     return std::nullopt;
 
-  content::WebContents* target_wc = nullptr;
-  if (tab_id >= 0) {
-    if (auto* api_wc = GetElectronTabById(tab_id, browser_context_))
-      target_wc = api_wc->web_contents();
-  } else {
-    target_wc = GetActiveTab();
-  }
-
-  int resolved_tab_id = tab_id >= 0 ? tab_id : -1;
   if (target_wc) {
-    if (auto* api_wc = electron::api::WebContents::From(target_wc))
-      resolved_tab_id = api_wc->ID();
     if (auto* granter =
             EnsureActiveTabPermissionGranter(target_wc, resolved_tab_id)) {
       granter->GrantIfRequested(extension);
@@ -843,6 +864,8 @@ void ElectronExtensionBrowserHost::LoadDefaultIconAsync(
   if (cache.default_icon_requested)
     return;
   cache.default_icon_requested = true;
+  const uint64_t generation = ++next_icon_load_generation_;
+  cache.default_icon_generation = generation;
 
   std::string rel_path;
   if (const auto* info = ActionInfo::GetExtensionActionInfo(extension);
@@ -870,26 +893,33 @@ void ElectronExtensionBrowserHost::LoadDefaultIconAsync(
     loader->LoadImageAsync(
         extension, resource, gfx::Size(64, 64),
         base::BindOnce(&ElectronExtensionBrowserHost::OnDefaultIconLoaded,
-                       weak_factory_.GetWeakPtr(), extension->id()));
+                       weak_factory_.GetWeakPtr(), extension->id(),
+                       generation));
   }
 }
 
 void ElectronExtensionBrowserHost::OnDefaultIconLoaded(
     const std::string& extension_id,
+    uint64_t generation,
     const gfx::Image& image) {
   if (shutting_down_ || image.IsEmpty() || !browser_context_)
     return;
+  auto* registry = ExtensionRegistry::Get(browser_context_);
+  const Extension* extension =
+      registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
+  if (!extension)
+    return;
+  auto it = icon_caches_.find(extension_id);
+  if (it == icon_caches_.end() ||
+      it->second.default_icon_generation != generation ||
+      it->second.default_icon_explicitly_set) {
+    return;
+  }
   std::string data_url = EncodeImageToPngDataUrl(image);
   if (data_url.empty())
     return;
-  auto& cache = icon_caches_[extension_id];
-  cache.default_icon_data_url = std::move(data_url);
-  if (auto* registry = ExtensionRegistry::Get(browser_context_)) {
-    if (const Extension* extension =
-            registry->GetInstalledExtension(extension_id)) {
-      NotifyActionUpdated(extension, -1);
-    }
-  }
+  it->second.default_icon_data_url = std::move(data_url);
+  NotifyActionUpdated(extension, -1);
 }
 
 void ElectronExtensionBrowserHost::NotifyActionUpdated(

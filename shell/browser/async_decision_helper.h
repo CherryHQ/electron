@@ -19,6 +19,7 @@
 #include "gin/converter.h"
 #include "shell/browser/javascript_environment.h"
 #include "shell/common/gin_converters/callback_converter.h"
+#include "shell/common/gin_helper/node_entry_scope.h"
 #include "v8/include/v8-context.h"
 #include "v8/include/v8-exception.h"
 #include "v8/include/v8-function.h"
@@ -60,9 +61,8 @@ class AsyncDecisionGuard
     timeout_timer_.Stop();
     // Never run callbacks synchronously here: dtor may run in a V8 GC
     // weak callback where re-entering C++/V8 causes a fatal crash.
-    if (callback_ &&
-        content::BrowserThread::IsThreadInitialized(
-            content::BrowserThread::UI)) {
+    if (callback_ && content::BrowserThread::IsThreadInitialized(
+                         content::BrowserThread::UI)) {
       content::GetUIThreadTaskRunner({})->PostTask(
           FROM_HERE, base::BindOnce(std::move(callback_), std::nullopt));
     }
@@ -88,11 +88,18 @@ void InvokeAsyncDecisionHandler(
   }
   v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
 
-  auto guard =
-      base::MakeRefCounted<AsyncDecisionGuard<Decision>>(std::move(on_complete));
+  auto guard = base::MakeRefCounted<AsyncDecisionGuard<Decision>>(
+      std::move(on_complete));
 
   v8::Locker locker(isolate);
   v8::HandleScope handle_scope(isolate);
+  v8::Local<v8::Context> current_context = isolate->GetCurrentContext();
+  std::optional<v8::Context::Scope> outer_context_scope;
+  std::optional<gin_helper::NodeEntryScope> node_scope;
+  if (!current_context.IsEmpty()) {
+    outer_context_scope.emplace(current_context);
+    node_scope.emplace(current_context, current_context->Global());
+  }
   v8::TryCatch try_catch(isolate);
   v8::Local<v8::Value> result = handler.Run(details);
   if (try_catch.HasCaught() || result.IsEmpty()) {
@@ -151,8 +158,8 @@ void InvokeAsyncDecisionHandler(
 
   v8::Local<v8::Context> context = isolate->GetCurrentContext();
   if (result->IsObject()) {
-    context = result.As<v8::Object>()->GetCreationContext(isolate).FromMaybe(
-        context);
+    context =
+        result.As<v8::Object>()->GetCreationContext(isolate).FromMaybe(context);
   }
   if (context.IsEmpty()) {
     guard->Finish(std::nullopt);

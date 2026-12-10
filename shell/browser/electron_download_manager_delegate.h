@@ -55,6 +55,8 @@ class ElectronDownloadManagerDelegate
   bool DetermineDownloadTarget(
       download::DownloadItem* download,
       download::DownloadTargetCallback* callback) override;
+  bool ShouldCompleteDownload(download::DownloadItem* item,
+                              base::OnceClosure complete_callback) override;
   bool ShouldOpenDownload(
       download::DownloadItem* download,
       content::DownloadOpenDelayedCallback callback) override;
@@ -63,8 +65,7 @@ class ElectronDownloadManagerDelegate
  private:
   struct ExplicitTargetCandidate {
     base::FilePath save_path;
-    bool prompt = false;
-    bool use_overwrite_intermediate = false;
+    bool update_api_save_path = false;
     bool validate_safe_path = false;
     download::DownloadItem::TargetDisposition target_disposition =
         download::DownloadItem::TARGET_DISPOSITION_OVERWRITE;

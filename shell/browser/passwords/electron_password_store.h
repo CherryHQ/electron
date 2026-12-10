@@ -122,7 +122,8 @@ class ElectronPasswordStore final
 
   void ListSummaries(
       std::optional<std::string> origin_filter,
-      base::OnceCallback<void(std::vector<CredentialSummary>)> callback);
+      base::OnceCallback<void(base::expected<std::vector<CredentialSummary>,
+                                             std::string>)> callback);
 
   void GetSecret(
       const std::string& id,
@@ -183,12 +184,15 @@ class ElectronPasswordStore final
                            base::OnceCallback<void(bool ok)> callback);
   void FetchAllLogins(FetchCallback callback);
   void OnConsumerDone(OneShotConsumer* consumer);
+  void OnBlockedOriginsRefreshed(FetchResult result_or_error);
   void RefreshBlockedOrigins(
       const std::vector<password_manager::StoredCredential>& credentials);
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
   bool enabled_ = false;
   bool init_started_ = false;
+  bool blocked_origins_refresh_pending_ = false;
+  bool blocked_origins_refresh_dirty_ = false;
   base::FilePath context_path_;
   raw_ptr<PrefService> prefs_ = nullptr;
   std::set<std::string> blocked_origins_;

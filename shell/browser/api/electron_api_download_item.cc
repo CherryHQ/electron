@@ -125,6 +125,14 @@ void DownloadItem::OnDownloadUpdated(download::DownloadItem* item) {
   }
 }
 
+void DownloadItem::Detach() {
+  if (download_item_) {
+    download_item_->RemoveObserver(this);
+    download_item_ = nullptr;
+  }
+  keep_alive_.Clear();
+}
+
 void DownloadItem::OnDownloadDestroyed(download::DownloadItem* /*item*/) {
   download_item_ = nullptr;
   keep_alive_.Clear();

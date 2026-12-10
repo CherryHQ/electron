@@ -206,6 +206,10 @@ class ElectronPasswordManagerClient final
   // content::WebContentsObserver:
   void WebContentsDestroyed() override;
 
+  class SavePromptState;
+  void InvalidateSavePrompts();
+  void RemoveSavePrompt(SavePromptState* state);
+
   // gin::PerIsolateData::DisposeObserver:
   void OnBeforeDispose(v8::Isolate* isolate) override;
   void OnBeforeMicrotasksRunnerDispose(v8::Isolate* isolate) override;
@@ -244,6 +248,7 @@ class ElectronPasswordManagerClient final
       undo_password_change_controller_;
   raw_ptr<v8::Isolate> observed_isolate_ = nullptr;
   bool isolate_disposed_ = false;
+  std::vector<scoped_refptr<SavePromptState>> active_save_prompts_;
 
   base::WeakPtrFactory<ElectronPasswordManagerClient> weak_factory_{this};
 

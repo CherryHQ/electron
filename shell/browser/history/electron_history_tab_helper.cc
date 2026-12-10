@@ -15,7 +15,9 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/reload_type.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/page_type.h"
 #include "net/http/http_response_headers.h"
@@ -60,23 +62,37 @@ ElectronHistoryTabHelper::~ElectronHistoryTabHelper() = default;
 
 void ElectronHistoryTabHelper::DidFinishNavigation(
     content::NavigationHandle* navigation_handle) {
-  if (!navigation_handle->HasCommitted() ||
-      !navigation_handle->IsInPrimaryMainFrame() ||
-      navigation_handle->IsErrorPage() ||
+  if (!navigation_handle->HasCommitted() || navigation_handle->IsErrorPage() ||
       !navigation_handle->ShouldUpdateHistory()) {
     return;
   }
 
-  num_title_changes_ = 0;
+  const bool is_primary_main_frame = navigation_handle->IsInPrimaryMainFrame();
+  if (is_primary_main_frame) {
+    num_title_changes_ = 0;
+  } else if (navigation_handle->IsInMainFrame() ||
+             !navigation_handle->HasSubframeNavigationEntryCommitted() ||
+             !navigation_handle->GetRenderFrameHost() ||
+             !navigation_handle->GetRenderFrameHost()->GetPage().IsPrimary()) {
+    return;
+  }
 
   ElectronBrowserContext* context = nullptr;
   if (!ShouldRecordForWebContents(web_contents(), &context))
     return;
 
   auto* entry = navigation_handle->GetNavigationEntry();
-  const GURL& url = (entry && entry->GetVirtualURL().is_valid())
-                        ? entry->GetVirtualURL()
-                        : navigation_handle->GetURL();
+  const ui::PageTransition page_transition =
+      navigation_handle->GetPageTransition();
+  const bool is_main_frame = ui::PageTransitionIsMainFrame(page_transition);
+  GURL url = navigation_handle->GetURL();
+  history::RedirectList redirects = navigation_handle->GetRedirectChain();
+  if (is_main_frame && entry && entry->GetVirtualURL().is_valid() &&
+      entry->GetVirtualURL() != url) {
+    url = entry->GetVirtualURL();
+    if (!redirects.empty())
+      redirects.back() = url;
+  }
   if (!CanAddHistoryUrl(url))
     return;
 
@@ -85,11 +101,19 @@ void ElectronHistoryTabHelper::DidFinishNavigation(
   if (!history_service)
     return;
 
+  const int http_response_code =
+      navigation_handle->GetResponseHeaders()
+          ? navigation_handle->GetResponseHeaders()->response_code()
+          : 0;
+  const bool status_code_is_error =
+      http_response_code >= 400 && http_response_code < 600;
   const auto response_code_category =
-      (navigation_handle->GetResponseHeaders() &&
-       navigation_handle->GetResponseHeaders()->response_code() == 404)
-          ? history::VisitResponseCodeCategory::k404
-          : history::VisitResponseCodeCategory::kNot404;
+      http_response_code == 404 ? history::VisitResponseCodeCategory::k404
+                                : history::VisitResponseCodeCategory::kNot404;
+  // HistoryBackend::AddPage requires hidden=true for 404s and non-main-frame.
+  const bool hidden = !is_main_frame || status_code_is_error;
+  const bool consider_for_ntp_most_visited =
+      is_main_frame && http_response_code != 404;
 
   std::optional<std::u16string> title;
   if (entry &&
@@ -99,20 +123,25 @@ void ElectronHistoryTabHelper::DidFinishNavigation(
   }
 
   std::optional<GURL> top_level_url;
-  if (const GURL& prev_url =
-          navigation_handle->GetPreviousPrimaryMainFrameURL();
-      prev_url.is_valid()) {
-    top_level_url = prev_url;
-  } else if (ui::PageTransitionCoreTypeIs(
-                 navigation_handle->GetPageTransition(),
-                 ui::PAGE_TRANSITION_LINK) &&
-             web_contents()->HasLiveOriginalOpenerChain()) {
-    if (content::WebContents* opener =
-            web_contents()->GetFirstWebContentsInLiveOriginalOpenerChain()) {
-      const GURL& opener_url = opener->GetLastCommittedURL();
-      if (opener_url.is_valid())
-        top_level_url = opener_url;
+  if (is_primary_main_frame) {
+    if (const GURL& prev_url =
+            navigation_handle->GetPreviousPrimaryMainFrameURL();
+        prev_url.is_valid()) {
+      top_level_url = prev_url;
+    } else if (ui::PageTransitionCoreTypeIs(page_transition,
+                                            ui::PAGE_TRANSITION_LINK) &&
+               web_contents()->HasLiveOriginalOpenerChain()) {
+      if (content::WebContents* opener =
+              web_contents()->GetFirstWebContentsInLiveOriginalOpenerChain()) {
+        const GURL& opener_url = opener->GetLastCommittedURL();
+        if (opener_url.is_valid())
+          top_level_url = opener_url;
+      }
     }
+  } else {
+    const GURL& current_main_url = web_contents()->GetLastCommittedURL();
+    if (current_main_url.is_valid())
+      top_level_url = current_main_url;
   }
 
   std::optional<GURL> frame_url;
@@ -131,12 +160,9 @@ void ElectronHistoryTabHelper::DidFinishNavigation(
   history::HistoryAddPageArgs args(
       url, visit_time, history::ContextIDForWebContents(web_contents()),
       entry ? entry->GetUniqueID() : 0, navigation_handle->GetNavigationId(),
-      navigation_handle->GetReferrer().url,
-      navigation_handle->GetRedirectChain(),
-      navigation_handle->GetPageTransition(), /*hidden=*/false,
+      navigation_handle->GetReferrer().url, redirects, page_transition, hidden,
       history::SOURCE_BROWSED, response_code_category,
-      navigation_handle->DidReplaceEntry(),
-      /*consider_for_ntp_most_visited=*/true,
+      navigation_handle->DidReplaceEntry(), consider_for_ntp_most_visited,
       history::VisitContextEphemerality::kNotEphemeral, std::move(title),
       top_level_url, frame_url);
   history_service->AddPage(args);
@@ -162,6 +188,20 @@ void ElectronHistoryTabHelper::TitleWasSet(content::NavigationEntry* entry) {
   if (CanAddHistoryUrl(url)) {
     ++num_title_changes_;
     history_service->SetPageTitle(url, entry->GetTitleForDisplay());
+  }
+}
+
+void ElectronHistoryTabHelper::WebContentsDestroyed() {
+  content::WebContents* wc = web_contents();
+  auto* context =
+      wc ? static_cast<ElectronBrowserContext*>(wc->GetBrowserContext())
+         : nullptr;
+  if (!context || context->IsOffTheRecord())
+    return;
+  if (auto* history_service =
+          ElectronHistoryServiceFactory::GetForBrowserContext(context, false)) {
+    history_service->ClearCachedDataForContextID(
+        history::ContextIDForWebContents(wc));
   }
 }
 

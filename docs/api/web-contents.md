@@ -427,11 +427,6 @@ Returns:
 * `url` string
 * `httpResponseCode` Integer - -1 for non HTTP navigations
 * `httpStatusText` string - empty for non HTTP navigations
-* `details` Object (optional) - Additional navigation metadata.
-  * `transitionType` string - Chromium page transition type (for example `link`, `typed`, or `reload`).
-  * `redirectChain` string[] - Redirect URL chain for this navigation.
-  * `httpStatusCode` Integer - HTTP response code, or `-1` when unavailable.
-  * `wasRendererInitiated` boolean - Whether the navigation was initiated by a renderer frame.,
 * `isMainFrame` boolean
 * `frameProcessId` Integer
 * `frameRoutingId` Integer
@@ -1197,7 +1192,7 @@ Returns `boolean` - Opens the platform's native read-only TLS certificate chain 
 
 * `options` Object
   * `credentialId` string - Saved credential identifier to fill from the session's password store.
-  * `frameId` Integer (optional) - Target frame routing ID; defaults to the primary main frame.
+  * `frameId` Integer | [number, number] (optional) - Target frame routing ID or `[processId, routingId]` pair; defaults to the primary main frame.
   * `submit` boolean (optional) - Whether to dispatch a simulated form submit after filling. Defaults to `false`.
 
 Returns [`Promise<FillCredentialResult>`](structures/fill-credential-result.md) - Enforces exact-origin and secure-context checks in C++ before instructing Blink autofill to populate the target form without exposing plaintext passwords to JavaScript.

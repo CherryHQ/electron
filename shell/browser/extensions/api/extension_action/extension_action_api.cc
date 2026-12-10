@@ -123,8 +123,8 @@ base::ListValue SkColorToRgbaList(SkColor color, bool has_color) {
 }
 
 std::string PickBestPathFromDict(const base::DictValue& dict) {
-  static constexpr const char* kPreferredSizes[] = {"32", "24", "48", "16",
-                                                    "64", "128"};
+  static constexpr const char* kPreferredSizes[] = {"32", "24", "48",
+                                                    "16", "64", "128"};
   for (const char* size : kPreferredSizes) {
     if (const std::string* path = dict.FindString(size);
         path && !path->empty()) {
@@ -194,8 +194,8 @@ gfx::Image ImageDataDictToImage(const base::DictValue& image_data) {
 
   SkBitmap bitmap;
   bitmap.allocN32Pixels(width, height);
-  SkImageInfo src_info = SkImageInfo::Make(width, height, kRGBA_8888_SkColorType,
-                                           kUnpremul_SkAlphaType);
+  SkImageInfo src_info = SkImageInfo::Make(
+      width, height, kRGBA_8888_SkColorType, kUnpremul_SkAlphaType);
   if (!bitmap.writePixels(
           SkPixmap(src_info, rgba.data(), static_cast<size_t>(width) * 4), 0,
           0)) {
@@ -308,8 +308,9 @@ ExtensionActionSetIconFunction::RunExtensionAction() {
     } else {
       return RespondNow(Error("Invalid icon path"));
     }
-    if (rel_path.empty() || base::StartsWith(rel_path, "data:",
-                                             base::CompareCase::INSENSITIVE_ASCII)) {
+    if (rel_path.empty() ||
+        base::StartsWith(rel_path,
+                         "data:", base::CompareCase::INSENSITIVE_ASCII)) {
       return RespondNow(Error("Invalid icon path"));
     }
     std::string trimmed = rel_path;
@@ -327,16 +328,29 @@ ExtensionActionSetIconFunction::RunExtensionAction() {
     loader->LoadImageAsync(
         extension(), resource, gfx::Size(64, 64),
         base::BindOnce(
-            [](scoped_refptr<ExtensionActionSetIconFunction> self,
-               int tab_id,
+            [](scoped_refptr<ExtensionActionSetIconFunction> self, int tab_id,
                const gfx::Image& image) {
               if (image.IsEmpty()) {
                 self->Respond(self->Error("Failed to decode icon image"));
                 return;
               }
-              if (auto* host = ElectronExtensionBrowserHost::Get(
-                      self->browser_context())) {
-                host->SetActionIcon(self->extension(), tab_id, image);
+              auto* context = self->browser_context();
+              auto* registry =
+                  context ? ExtensionRegistry::Get(context) : nullptr;
+              const Extension* ext =
+                  registry ? registry->enabled_extensions().GetByID(
+                                 self->extension_id())
+                           : nullptr;
+              if (!ext) {
+                self->Respond(self->Error("Extension is not enabled"));
+                return;
+              }
+              if (tab_id >= 0 && !GetElectronTabById(tab_id, context)) {
+                self->Respond(self->Error("No such tab"));
+                return;
+              }
+              if (auto* host = ElectronExtensionBrowserHost::Get(context)) {
+                host->SetActionIcon(ext, tab_id, image);
               }
               self->Respond(self->NoArguments());
             },
@@ -357,11 +371,7 @@ ExtensionActionSetIconFunction::RunExtensionAction() {
 
 ExtensionFunction::ResponseAction
 ExtensionActionOpenPopupFunction::RunExtensionAction() {
-  auto* host = ElectronExtensionBrowserHost::Get(browser_context());
-  if (!host || !extension())
-    return RespondNow(WithArguments(""));
-  std::string popup = host->GetActionState(extension(), -1).popup_url;
-  return RespondNow(WithArguments(popup));
+  return RespondNow(Error("openPopup is not supported"));
 }
 
 ExtensionFunction::ResponseAction
@@ -438,7 +448,8 @@ ExtensionActionSetBadgeBackgroundColorFunction::RunExtensionAction() {
   std::string err;
   if (!ValidateOptionalTabId(&details, browser_context(), &tab_id, &err))
     return RespondNow(Error(std::move(err)));
-  auto color = ParseSkColorValue(details.Find("color"), /*reject_zero_alpha=*/false);
+  auto color =
+      ParseSkColorValue(details.Find("color"), /*reject_zero_alpha=*/false);
   if (!color)
     return RespondNow(Error("Invalid badge color"));
   host->SetActionBadgeBackgroundColor(extension(), tab_id, *color);
@@ -455,7 +466,8 @@ ActionSetBadgeTextColorFunction::RunExtensionAction() {
   std::string err;
   if (!ValidateOptionalTabId(&details, browser_context(), &tab_id, &err))
     return RespondNow(Error(std::move(err)));
-  auto color = ParseSkColorValue(details.Find("color"), /*reject_zero_alpha=*/true);
+  auto color =
+      ParseSkColorValue(details.Find("color"), /*reject_zero_alpha=*/true);
   if (!color)
     return RespondNow(Error("Invalid badge text color"));
   host->SetActionBadgeTextColor(extension(), tab_id, *color);
@@ -471,7 +483,8 @@ ExtensionActionGetTitleFunction::RunExtensionAction() {
   std::string err;
   if (!ValidateTabIdArg(args(), browser_context(), &tab_id, &err))
     return RespondNow(Error(std::move(err)));
-  return RespondNow(WithArguments(host->GetActionState(extension(), tab_id).title));
+  return RespondNow(
+      WithArguments(host->GetActionState(extension(), tab_id).title));
 }
 
 ExtensionFunction::ResponseAction
@@ -510,7 +523,8 @@ ExtensionActionGetBadgeBackgroundColorFunction::RunExtensionAction() {
     return RespondNow(Error(std::move(err)));
   auto* action_manager = ExtensionActionManager::Get(browser_context());
   ExtensionAction* action =
-      action_manager ? action_manager->GetExtensionAction(*extension()) : nullptr;
+      action_manager ? action_manager->GetExtensionAction(*extension())
+                     : nullptr;
   if (!action)
     return RespondNow(WithArguments(SkColorToRgbaList(0, false)));
   const bool has_color =
@@ -530,7 +544,8 @@ ActionGetBadgeTextColorFunction::RunExtensionAction() {
     return RespondNow(Error(std::move(err)));
   auto* action_manager = ExtensionActionManager::Get(browser_context());
   ExtensionAction* action =
-      action_manager ? action_manager->GetExtensionAction(*extension()) : nullptr;
+      action_manager ? action_manager->GetExtensionAction(*extension())
+                     : nullptr;
   if (!action)
     return RespondNow(WithArguments(SkColorToRgbaList(0, false)));
   const bool has_color =
@@ -551,17 +566,7 @@ ExtensionFunction::ResponseAction ActionGetUserSettingsFunction::Run() {
 
 ExtensionFunction::ResponseAction
 ActionOpenPopupFunction::RunExtensionAction() {
-  auto* host = ElectronExtensionBrowserHost::Get(browser_context());
-  if (!host || !extension())
-    return RespondNow(Error("Extension browser host unavailable"));
-  int tab_id = ExtensionAction::kDefaultTabId;
-  std::string err;
-  if (!ValidateTabIdArg(args(), browser_context(), &tab_id, &err))
-    return RespondNow(Error(std::move(err)));
-  std::string popup = host->GetActionState(extension(), tab_id).popup_url;
-  if (popup.empty())
-    return RespondNow(Error("No popup configured for this action"));
-  return RespondNow(NoArguments());
+  return RespondNow(Error("openPopup is not supported"));
 }
 
 }  // namespace extensions

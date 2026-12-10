@@ -131,9 +131,17 @@ Returns `Extension[]` - A list of all loaded extensions.
 
 #### `extensions.installCrx(crxPath)`
 
-* `crxPath` string - Absolute path to a `.crx` (CRX2/CRX3) or `.zip` Chrome extension package.
+* `crxPath` string - Absolute path to a CRX3 `.crx` Chrome extension package.
 
 Returns `Promise<Extension>` - Resolves with the loaded extension once extracted and registered.
+
+> [!NOTE]
+> This API cannot be called before the `ready` event of the `app` module
+> is emitted.
+
+> [!NOTE]
+> Installing CRX extensions into in-memory (non-persistent) sessions is not
+> supported and will throw an error.
 
 #### `extensions.setExtensionEnabled(extensionId, enabled)`
 

@@ -78,10 +78,10 @@ struct ExtensionPermissionsInfo {
 class ElectronExtensionBrowserHost : public KeyedService,
                                      public ExtensionRegistryObserver {
  public:
-  using OnActionUpdatedCallback = base::RepeatingCallback<void(
-      const std::string& extension_id,
-      std::optional<int> tab_id,
-      const ExtensionActionState& state)>;
+  using OnActionUpdatedCallback =
+      base::RepeatingCallback<void(const std::string& extension_id,
+                                   std::optional<int> tab_id,
+                                   const ExtensionActionState& state)>;
   using CreateTabCallback = base::RepeatingCallback<void(
       const std::string& url,
       std::optional<int> window_id,
@@ -108,7 +108,8 @@ class ElectronExtensionBrowserHost : public KeyedService,
     ActivateTabCallback activate_tab;
   };
 
-  explicit ElectronExtensionBrowserHost(content::BrowserContext* browser_context);
+  explicit ElectronExtensionBrowserHost(
+      content::BrowserContext* browser_context);
   ~ElectronExtensionBrowserHost() override;
 
   ElectronExtensionBrowserHost(const ElectronExtensionBrowserHost&) = delete;
@@ -137,9 +138,7 @@ class ElectronExtensionBrowserHost : public KeyedService,
   // Tab registry operations.
   void RegisterTab(content::WebContents* wc, const ExtensionTabMeta& meta);
   void UnregisterTab(content::WebContents* wc);
-  void HandleTabDestroyed(content::WebContents* wc,
-                          int tab_id,
-                          int window_id);
+  void HandleTabDestroyed(content::WebContents* wc, int tab_id, int window_id);
   bool HasRegisteredTabs() const;
   bool IsTabIsolationEnabled() const;
   bool IsTabRegistered(content::WebContents* wc) const;
@@ -199,12 +198,15 @@ class ElectronExtensionBrowserHost : public KeyedService,
     ~ExtensionIconCache();
 
     bool default_icon_requested = false;
+    bool default_icon_explicitly_set = false;
+    uint64_t default_icon_generation = 0;
     std::string default_icon_data_url;
     std::map<int, std::string> per_tab_icon_data_urls;
   };
 
   void LoadDefaultIconAsync(const Extension* extension);
   void OnDefaultIconLoaded(const std::string& extension_id,
+                           uint64_t generation,
                            const gfx::Image& image);
   void NotifyActionUpdated(const Extension* extension, int tab_id);
   base::DictValue BuildTabDict(content::WebContents* wc,
@@ -213,6 +215,7 @@ class ElectronExtensionBrowserHost : public KeyedService,
   raw_ptr<content::BrowserContext> browser_context_;
   bool shutting_down_ = false;
   bool strict_tab_isolation_ = false;
+  uint64_t next_icon_load_generation_ = 0;
   BrowserDelegate delegate_;
   std::map<content::WebContents*, std::unique_ptr<TabObserver>> tabs_;
   std::map<std::string, ExtensionIconCache> icon_caches_;

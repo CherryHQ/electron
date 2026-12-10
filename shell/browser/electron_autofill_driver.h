@@ -14,6 +14,8 @@
 #include "shell/browser/ui/autofill_popup.h"
 #endif
 
+#include "base/containers/flat_set.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
@@ -56,6 +58,7 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
           pending_receiver);
 
   void HideAutofillPopup();
+  base::ScopedClosureRunner SuppressPasswordSuggestions();
 
   static bool IsNewPasswordField(const autofill::FormFieldData& field);
   static bool ExtractLoginFieldsFromForm(
@@ -65,7 +68,9 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
       autofill::FieldRendererId* out_password_id);
 
   bool FindLoginFields(autofill::FieldRendererId* out_username_id,
-                       autofill::FieldRendererId* out_password_id) const;
+                       autofill::FieldRendererId* out_password_id,
+                       const base::flat_set<autofill::FormRendererId>&
+                           excluded_form_ids = {}) const;
   bool FindLoginFieldsForForm(autofill::FormRendererId target_form_id,
                               autofill::FieldRendererId target_field_id,
                               autofill::FieldRendererId* out_username_id,
@@ -139,6 +144,7 @@ class AutofillDriver final : public autofill::mojom::AutofillDriver {
   autofill::FieldRendererId last_suggested_field_id_;
   std::u16string last_suggested_value_;
   base::TimeTicks last_suggested_at_;
+  int suppress_password_suggestions_count_ = 0;
   base::WeakPtrFactory<AutofillDriver> weak_factory_{this};
 };
 

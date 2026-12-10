@@ -351,18 +351,13 @@ void Extensions::SetBrowserDelegate(v8::Isolate* isolate,
   }
 
   extensions::ElectronExtensionBrowserHost::BrowserDelegate delegate;
-  auto global_ctx = std::make_shared<v8::Global<v8::Context>>(
-      isolate, isolate->GetCurrentContext());
-
   using ActionUpdatedJsFn = base::RepeatingCallback<void(
       const std::string&, v8::Local<v8::Value>, v8::Local<v8::Value>)>;
   ActionUpdatedJsFn action_updated_js;
   if (dict.Get("onActionUpdated", &action_updated_js) && action_updated_js) {
     delegate.on_action_updated = base::BindRepeating(
-        [](const ActionUpdatedJsFn& js_cb,
-           std::shared_ptr<v8::Global<v8::Context>> global_ctx,
-           const std::string& ext_id,
-           std::optional<int> tab_id,
+        [](const ActionUpdatedJsFn& js_cb, v8::Global<v8::Context>* global_ctx,
+           const std::string& ext_id, std::optional<int> tab_id,
            const extensions::ExtensionActionState& state) {
           v8::Isolate* v8_isolate = JavascriptEnvironment::GetIsolate();
           if (!global_ctx || global_ctx->IsEmpty())
@@ -380,7 +375,9 @@ void Extensions::SetBrowserDelegate(v8::Isolate* isolate,
           v8::Local<v8::Value> state_val = ActionStateToV8(v8_isolate, state);
           js_cb.Run(ext_id, tab_val, state_val);
         },
-        std::move(action_updated_js), global_ctx);
+        std::move(action_updated_js),
+        base::Owned(std::make_unique<v8::Global<v8::Context>>(
+            isolate, isolate->GetCurrentContext())));
   }
 
   using CreateTabJsFn =
@@ -388,11 +385,10 @@ void Extensions::SetBrowserDelegate(v8::Isolate* isolate,
   CreateTabJsFn create_tab_js;
   if (dict.Get("createTab", &create_tab_js) && create_tab_js) {
     delegate.create_tab = base::BindRepeating(
-        [](const CreateTabJsFn& js_cb,
-           const std::string& url,
-           std::optional<int> window_id,
-           bool active,
-           base::OnceCallback<void(int tab_id, const std::string& error)> done) {
+        [](const CreateTabJsFn& js_cb, const std::string& url,
+           std::optional<int> window_id, bool active,
+           base::OnceCallback<void(int tab_id, const std::string& error)>
+               done) {
           CreateTabJsDetails details{url, window_id, active};
           browser_apis::InvokeAsyncDecisionHandler<CreateTabJsDetails, int>(
               js_cb, details,
@@ -410,13 +406,11 @@ void Extensions::SetBrowserDelegate(v8::Isolate* isolate,
         std::move(create_tab_js));
   }
 
-  using TabIdJsFn =
-      base::RepeatingCallback<v8::Local<v8::Value>(const int&)>;
+  using TabIdJsFn = base::RepeatingCallback<v8::Local<v8::Value>(const int&)>;
   TabIdJsFn close_tab_js;
   if (dict.Get("closeTab", &close_tab_js) && close_tab_js) {
     delegate.close_tab = base::BindRepeating(
-        [](const TabIdJsFn& js_cb,
-           int tab_id,
+        [](const TabIdJsFn& js_cb, int tab_id,
            base::OnceCallback<void(bool, const std::string&)> done) {
           browser_apis::InvokeAsyncDecisionHandler<int, bool>(
               js_cb, tab_id,
@@ -424,9 +418,9 @@ void Extensions::SetBrowserDelegate(v8::Isolate* isolate,
                   [](base::OnceCallback<void(bool, const std::string&)> cb,
                      std::optional<bool> ok) {
                     bool succeeded = ok.value_or(false);
-                    std::move(cb).Run(
-                        succeeded,
-                        succeeded ? std::string() : "Failed to close tab");
+                    std::move(cb).Run(succeeded, succeeded
+                                                     ? std::string()
+                                                     : "Failed to close tab");
                   },
                   std::move(done)));
         },
@@ -436,8 +430,7 @@ void Extensions::SetBrowserDelegate(v8::Isolate* isolate,
   TabIdJsFn activate_tab_js;
   if (dict.Get("activateTab", &activate_tab_js) && activate_tab_js) {
     delegate.activate_tab = base::BindRepeating(
-        [](const TabIdJsFn& js_cb,
-           int tab_id,
+        [](const TabIdJsFn& js_cb, int tab_id,
            base::OnceCallback<void(bool, const std::string&)> done) {
           browser_apis::InvokeAsyncDecisionHandler<int, bool>(
               js_cb, tab_id,
@@ -495,10 +488,9 @@ void Extensions::UnregisterTab(WebContents* web_contents) {
   }
 }
 
-v8::Local<v8::Value> Extensions::GetActionState(
-    v8::Isolate* isolate,
-    const std::string& extension_id,
-    gin::Arguments* args) {
+v8::Local<v8::Value> Extensions::GetActionState(v8::Isolate* isolate,
+                                                const std::string& extension_id,
+                                                gin::Arguments* args) {
   auto* registry = extensions::ExtensionRegistry::Get(browser_context());
   const extensions::Extension* extension =
       registry->GetInstalledExtension(extension_id);

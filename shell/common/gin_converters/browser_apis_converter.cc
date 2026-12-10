@@ -6,7 +6,9 @@
 
 #include <cmath>
 #include <limits>
+#include <utility>
 
+#include "base/files/file_path.h"
 #include "net/cert/x509_certificate.h"
 #include "shell/common/gin_converters/file_path_converter.h"
 #include "shell/common/gin_converters/gurl_converter.h"
@@ -15,6 +17,44 @@
 #include "shell/common/gin_helper/dictionary.h"
 
 namespace electron::browser_apis {
+
+namespace {
+
+constexpr double kMaxSafeJsInteger = 9007199254740991.0;
+
+template <typename T>
+bool GetOptionalDefinedField(const gin_helper::Dictionary& dict,
+                             v8::Isolate* isolate,
+                             std::string_view key,
+                             bool* present,
+                             T* out) {
+  *present = false;
+  v8::Local<v8::Value> val;
+  if (!dict.Get(key, &val) || val->IsUndefined())
+    return true;
+  *present = true;
+  return gin::ConvertFromV8(isolate, val, out);
+}
+
+}  // namespace
+
+bool IsValidAbsoluteSavePath(const base::FilePath& path) {
+  if (path.empty() || !path.IsAbsolute() || path.ReferencesParent() ||
+      path.EndsWithSeparator()) {
+    return false;
+  }
+  const auto base_name = path.BaseName().value();
+  if (base_name.empty() || base_name == base::FilePath::kCurrentDirectory ||
+      base_name == base::FilePath::kParentDirectory || path.DirName() == path) {
+    return false;
+  }
+  return !path.AddExtensionASCII(".crdownload").empty();
+}
+
+bool IsValidMaxBytes(double value) {
+  return std::isfinite(value) && value >= 1.0 && value <= kMaxSafeJsInteger &&
+         std::trunc(value) == value;
+}
 
 SecurityStateInfo::SecurityStateInfo() = default;
 SecurityStateInfo::SecurityStateInfo(const SecurityStateInfo&) = default;
@@ -347,30 +387,37 @@ bool Converter<electron::browser_apis::DownloadPolicyDecision>::FromV8(
       out->action != "cancel") {
     return false;
   }
-  if (dict.Has("savePath")) {
-    base::FilePath save_path;
-    if (!dict.Get("savePath", &save_path) || save_path.empty() ||
-        !save_path.IsAbsolute() || save_path.ReferencesParent()) {
+  bool has_save_path = false;
+  base::FilePath save_path;
+  if (!electron::browser_apis::GetOptionalDefinedField(
+          dict, isolate, "savePath", &has_save_path, &save_path)) {
+    return false;
+  }
+  if (has_save_path) {
+    if (!electron::browser_apis::IsValidAbsoluteSavePath(save_path))
       return false;
-    }
     out->save_path = std::move(save_path);
   }
-  if (dict.Has("defaultPath")) {
-    base::FilePath default_path;
-    if (!dict.Get("defaultPath", &default_path) || default_path.empty() ||
-        default_path.ReferencesParent()) {
+  bool has_default_path = false;
+  base::FilePath default_path;
+  if (!electron::browser_apis::GetOptionalDefinedField(
+          dict, isolate, "defaultPath", &has_default_path, &default_path)) {
+    return false;
+  }
+  if (has_default_path) {
+    if (default_path.empty() || default_path.ReferencesParent())
       return false;
-    }
     out->default_path = std::move(default_path);
   }
-  if (dict.Has("maxBytes")) {
-    double max_bytes_double = 0;
-    if (!dict.Get("maxBytes", &max_bytes_double) ||
-        !std::isfinite(max_bytes_double) || max_bytes_double <= 0 ||
-        max_bytes_double >
-            static_cast<double>(std::numeric_limits<int64_t>::max())) {
+  bool has_max_bytes = false;
+  double max_bytes_double = 0;
+  if (!electron::browser_apis::GetOptionalDefinedField(
+          dict, isolate, "maxBytes", &has_max_bytes, &max_bytes_double)) {
+    return false;
+  }
+  if (has_max_bytes) {
+    if (!electron::browser_apis::IsValidMaxBytes(max_bytes_double))
       return false;
-    }
     out->max_bytes = static_cast<int64_t>(max_bytes_double);
   }
   std::string reason;
@@ -414,20 +461,26 @@ bool Converter<electron::browser_apis::HistoryQueryOptions>::FromV8(
   if (!ConvertFromV8(isolate, val, &dict))
     return false;
   dict.Get("text", &out->text);
-  if (dict.Has("startTime")) {
-    double start_ms = 0;
-    if (!dict.Get("startTime", &start_ms) || !std::isfinite(start_ms) ||
-        start_ms < 0) {
+  bool has_start = false;
+  double start_ms = 0;
+  if (!electron::browser_apis::GetOptionalDefinedField(
+          dict, isolate, "startTime", &has_start, &start_ms)) {
+    return false;
+  }
+  if (has_start) {
+    if (!std::isfinite(start_ms) || start_ms < 0)
       return false;
-    }
     out->start_time = base::Time::FromMillisecondsSinceUnixEpoch(start_ms);
   }
-  if (dict.Has("endTime")) {
-    double end_ms = 0;
-    if (!dict.Get("endTime", &end_ms) || !std::isfinite(end_ms) ||
-        end_ms < 0) {
+  bool has_end = false;
+  double end_ms = 0;
+  if (!electron::browser_apis::GetOptionalDefinedField(dict, isolate, "endTime",
+                                                       &has_end, &end_ms)) {
+    return false;
+  }
+  if (has_end) {
+    if (!std::isfinite(end_ms) || end_ms < 0)
       return false;
-    }
     out->end_time = base::Time::FromMillisecondsSinceUnixEpoch(end_ms);
   }
   if (out->start_time && out->end_time && *out->start_time > *out->end_time)
@@ -448,12 +501,15 @@ bool Converter<electron::browser_apis::HistoryAddUrlOptions>::FromV8(
   if (!dict.Get("url", &out->url) || !out->url.is_valid())
     return false;
   dict.Get("title", &out->title);
-  if (dict.Has("visitTime")) {
-    double visit_ms = 0;
-    if (!dict.Get("visitTime", &visit_ms) || !std::isfinite(visit_ms) ||
-        visit_ms < 0) {
+  bool has_visit_time = false;
+  double visit_ms = 0;
+  if (!electron::browser_apis::GetOptionalDefinedField(
+          dict, isolate, "visitTime", &has_visit_time, &visit_ms)) {
+    return false;
+  }
+  if (has_visit_time) {
+    if (!std::isfinite(visit_ms) || visit_ms < 0)
       return false;
-    }
     out->visit_time = base::Time::FromMillisecondsSinceUnixEpoch(visit_ms);
   }
   std::string transition;

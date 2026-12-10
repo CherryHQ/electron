@@ -90,8 +90,29 @@ bool IsPasswordField(const autofill::FormFieldData& field) {
   return field.form_control_type() == autofill::FormControlType::kInputPassword;
 }
 
-bool IsCurrentPasswordField(const autofill::FormFieldData& field) {
-  return IsPasswordField(field) && !AutofillDriver::IsNewPasswordField(field);
+std::optional<size_t> FindFirstNewPasswordIndex(
+    const autofill::FormData& form) {
+  const auto& fields = form.fields();
+  for (size_t i = 0; i < fields.size(); ++i) {
+    if (IsPasswordField(fields[i]) &&
+        AutofillDriver::IsNewPasswordField(fields[i])) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+bool IsCurrentPasswordFieldInForm(
+    const autofill::FormData& form,
+    size_t index,
+    std::optional<size_t> first_new_password_index) {
+  const auto& fields = form.fields();
+  if (index >= fields.size() || !IsPasswordField(fields[index]))
+    return false;
+  // Treat new-password and any subsequent unannotated confirmation password
+  // inputs as non-current password fields.
+  return !first_new_password_index.has_value() ||
+         index < *first_new_password_index;
 }
 
 bool IsUsernameCandidateField(const autofill::FormFieldData& field) {
@@ -110,8 +131,9 @@ const autofill::FormFieldData* FindFieldById(const autofill::FormData& form,
 }
 
 bool FormHasPasswordField(const autofill::FormData& form) {
-  for (const auto& field : form.fields()) {
-    if (IsCurrentPasswordField(field))
+  const std::optional<size_t> first_new_pw = FindFirstNewPasswordIndex(form);
+  for (size_t i = 0; i < form.fields().size(); ++i) {
+    if (IsCurrentPasswordFieldInForm(form, i, first_new_pw))
       return true;
   }
   return false;
@@ -142,6 +164,16 @@ void AutofillDriver::BindPendingReceiver(
     mojo::PendingAssociatedReceiver<autofill::mojom::AutofillDriver>
         pending_receiver) {
   receivers_.Add(this, std::move(pending_receiver));
+}
+
+base::ScopedClosureRunner AutofillDriver::SuppressPasswordSuggestions() {
+  ++suppress_password_suggestions_count_;
+  return base::ScopedClosureRunner(base::BindOnce(
+      [](base::WeakPtr<AutofillDriver> self) {
+        if (self && self->suppress_password_suggestions_count_ > 0)
+          --self->suppress_password_suggestions_count_;
+      },
+      weak_factory_.GetWeakPtr()));
 }
 
 const mojo::AssociatedRemote<autofill::mojom::AutofillAgent>&
@@ -176,13 +208,14 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
   const auto& fields = form.fields();
   if (fields.empty())
     return false;
+  const std::optional<size_t> first_new_pw = FindFirstNewPasswordIndex(form);
 
   if (!trigger_field_id.is_null()) {
     for (size_t i = 0; i < fields.size(); ++i) {
       if (fields[i].renderer_id() != trigger_field_id)
         continue;
       if (IsPasswordField(fields[i])) {
-        if (IsNewPasswordField(fields[i]))
+        if (!IsCurrentPasswordFieldInForm(form, i, first_new_pw))
           return false;
         autofill::FieldRendererId candidate_user;
         for (size_t j = i; j > 0; --j) {
@@ -197,16 +230,16 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
       }
       if (IsUsernameCandidateField(fields[i])) {
         for (size_t j = i + 1; j < fields.size(); ++j) {
-          if (IsCurrentPasswordField(fields[j])) {
+          if (IsCurrentPasswordFieldInForm(form, j, first_new_pw)) {
             *out_username_id = fields[i].renderer_id();
             *out_password_id = fields[j].renderer_id();
             return true;
           }
         }
-        for (const auto& field : fields) {
-          if (IsCurrentPasswordField(field)) {
+        for (size_t j = 0; j < fields.size(); ++j) {
+          if (IsCurrentPasswordFieldInForm(form, j, first_new_pw)) {
             *out_username_id = fields[i].renderer_id();
-            *out_password_id = field.renderer_id();
+            *out_password_id = fields[j].renderer_id();
             return true;
           }
         }
@@ -217,12 +250,12 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
   }
 
   autofill::FieldRendererId candidate_user;
-  for (const auto& field : fields) {
-    if (IsUsernameCandidateField(field)) {
-      candidate_user = field.renderer_id();
-    } else if (IsCurrentPasswordField(field)) {
+  for (size_t i = 0; i < fields.size(); ++i) {
+    if (IsUsernameCandidateField(fields[i])) {
+      candidate_user = fields[i].renderer_id();
+    } else if (IsCurrentPasswordFieldInForm(form, i, first_new_pw)) {
       *out_username_id = candidate_user;
-      *out_password_id = field.renderer_id();
+      *out_password_id = fields[i].renderer_id();
       return true;
     }
   }
@@ -231,9 +264,12 @@ bool AutofillDriver::ExtractLoginFieldsFromForm(
 
 bool AutofillDriver::FindLoginFields(
     autofill::FieldRendererId* out_username_id,
-    autofill::FieldRendererId* out_password_id) const {
+    autofill::FieldRendererId* out_password_id,
+    const base::flat_set<autofill::FormRendererId>& excluded_form_ids) const {
   for (auto it = cached_login_forms_.rbegin(); it != cached_login_forms_.rend();
        ++it) {
+    if (excluded_form_ids.contains(it->renderer_id()))
+      continue;
     if (ExtractLoginFieldsFromForm(*it, autofill::FieldRendererId(),
                                    out_username_id, out_password_id)) {
       return true;
@@ -322,15 +358,24 @@ void AutofillDriver::MaybeShowPasswordSuggestions(
     const autofill::FormData& form,
     const autofill::FormFieldData& field,
     bool is_text_change) {
-  if (!render_frame_host_)
+  if (!render_frame_host_ || suppress_password_suggestions_count_ > 0)
     return;
   if (!FormHasPasswordField(form))
     return;
 
+  const std::optional<size_t> first_new_pw = FindFirstNewPasswordIndex(form);
+  size_t field_index = form.fields().size();
+  for (size_t i = 0; i < form.fields().size(); ++i) {
+    if (form.fields()[i].renderer_id() == field.renderer_id()) {
+      field_index = i;
+      break;
+    }
+  }
+
   std::string field_kind;
-  if (IsCurrentPasswordField(field)) {
+  if (IsCurrentPasswordFieldInForm(form, field_index, first_new_pw)) {
     field_kind = "password";
-  } else if (IsUsernameCandidateField(field)) {
+  } else if (!IsPasswordField(field) && IsUsernameCandidateField(field)) {
     field_kind = "username";
   } else {
     return;
@@ -426,11 +471,11 @@ void AutofillDriver::FormsSeen(
     });
   }
   for (const auto& form : updated_forms) {
-    if (!FormHasPasswordField(form))
-      continue;
     std::erase_if(cached_login_forms_, [&](const autofill::FormData& f) {
       return f.renderer_id() == form.renderer_id();
     });
+    if (!FormHasPasswordField(form))
+      continue;
     if (cached_login_forms_.size() >= kMaxCachedLoginForms) {
       cached_login_forms_.erase(cached_login_forms_.begin());
     }

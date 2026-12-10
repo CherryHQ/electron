@@ -439,9 +439,11 @@ v8::Local<v8::Promise> SessionHistory::DeleteRange(v8::Isolate* isolate,
       base::Time::FromMillisecondsSinceUnixEpoch(end_time_ms);
   history_service->ExpireHistoryBetween(
       /*restrict_urls=*/{}, /*restrict_app_id=*/std::nullopt, begin, end,
-      /*user_initiated=*/true,
-      base::BindOnce(gin_helper::Promise<void>::ResolvePromise,
-                     std::move(promise)),
+      /*user_initiated=*/true, base::DoNothing(), &task_tracker_);
+  history_service->ScheduleDBTask(
+      FROM_HERE,
+      std::make_unique<ResolveAfterDBTask>(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&ResolveOrRejectAfterDBTask, std::move(promise)))),
       &task_tracker_);
 
   return handle;
@@ -459,9 +461,12 @@ v8::Local<v8::Promise> SessionHistory::DeleteAll(v8::Isolate* isolate) {
 
   history_service->ExpireHistoryBetween(
       /*restrict_urls=*/{}, /*restrict_app_id=*/std::nullopt, base::Time(),
-      base::Time::Max(), /*user_initiated=*/true,
-      base::BindOnce(gin_helper::Promise<void>::ResolvePromise,
-                     std::move(promise)),
+      base::Time::Max(), /*user_initiated=*/true, base::DoNothing(),
+      &task_tracker_);
+  history_service->ScheduleDBTask(
+      FROM_HERE,
+      std::make_unique<ResolveAfterDBTask>(base::BindPostTaskToCurrentDefault(
+          base::BindOnce(&ResolveOrRejectAfterDBTask, std::move(promise)))),
       &task_tracker_);
 
   return handle;

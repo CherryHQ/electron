@@ -36,7 +36,6 @@ Emitted when one or more entries are deleted from this session's history.
 #### `history.enable([options])`
 
 * `options` Object (optional)
-  * `maxDays` Integer (optional) - Retention window hint in days.
   * `recordWebviews` boolean (optional) - Whether `<webview>` guests sharing this session are automatically recorded. Defaults to `true`.
 
 Enables native Chromium history recording and `:visited` link tracking for this
