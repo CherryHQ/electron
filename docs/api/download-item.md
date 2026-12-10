@@ -216,6 +216,30 @@ started.
 
 Returns `Double` - Number of seconds since the UNIX epoch when the download ended.
 
+#### `downloadItem.getGuid()`
+
+Returns `string` - Unique identifier of the download item.
+
+#### `downloadItem.getDangerType()`
+
+Returns `string` - Chromium danger classification for the download item (for example `not-dangerous`, `dangerous-file`, or `dangerous-url`).
+
+#### `downloadItem.getInsecureDownloadStatus()`
+
+Returns `string` - Insecure download validation status (`safe`, `block`, `warn`, `silent-block`, `validated`, or `unknown`).
+
+#### `downloadItem.getHash()`
+
+Returns `string` - Lowercase hex-encoded SHA-256 hash of the downloaded file when completed, or an empty string if unavailable.
+
+#### `downloadItem.getOriginalUrl()`
+
+Returns `string` - The original URL before any redirects.
+
+#### `downloadItem.getTargetDisposition()`
+
+Returns `string` - Target disposition (`overwrite` or `prompt`).
+
 ### Instance Properties
 
 #### `downloadItem.savePath`

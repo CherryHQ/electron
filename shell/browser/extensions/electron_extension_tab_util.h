@@ -5,6 +5,8 @@
 #ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_TAB_UTIL_H_
 #define ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_TAB_UTIL_H_
 
+#include <optional>
+
 namespace content {
 class BrowserContext;
 }  // namespace content
@@ -15,13 +17,17 @@ class WebContents;
 
 namespace extensions {
 
-// Resolves |tab_id| to an electron::api::WebContents only if the underlying
-// WebContents belongs to |browser_context|. Tabs in other BrowserContexts are
-// treated as nonexistent so that an extension loaded into one Session cannot
-// observe or operate on windows belonging to another Session, matching
-// Chrome's profile-scoped ExtensionTabUtil::GetTabById semantics.
+// Resolves a concrete non-negative |tab_id| to an electron::api::WebContents
+// within |browser_context| and the registered tab boundary (never resolves
+// TAB_ID_NONE = -1, preserving ExtensionsBrowserClient::IsValidTabId semantics).
 electron::api::WebContents* GetElectronTabById(
     int tab_id,
+    content::BrowserContext* browser_context);
+
+// Resolves |tab_id| when specified, or falls back to the active tab in
+// |browser_context| (still strictly bounded by tab isolation when enabled).
+electron::api::WebContents* GetElectronTabOrActive(
+    std::optional<int> tab_id,
     content::BrowserContext* browser_context);
 
 }  // namespace extensions

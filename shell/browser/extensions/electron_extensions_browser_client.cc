@@ -40,6 +40,7 @@
 #include "shell/browser/extensions/api/runtime/electron_runtime_api_delegate.h"
 #include "shell/browser/extensions/electron_component_extension_resource_manager.h"
 #include "shell/browser/extensions/electron_extension_host_delegate.h"
+#include "shell/browser/extensions/electron_extension_browser_host.h"
 #include "shell/browser/extensions/electron_extension_system_factory.h"
 #include "shell/browser/extensions/electron_extension_tab_util.h"
 #include "shell/browser/extensions/electron_extension_web_contents_observer.h"
@@ -415,12 +416,19 @@ void ElectronExtensionsBrowserClient::GetTabAndWindowIdForWebContents(
     content::WebContents* web_contents,
     int* tab_id,
     int* window_id) {
-  // Tab ids are WebContents ids, the same ids chrome.tabs hands out. Electron
-  // has no window concept for extensions.
   auto* contents =
       web_contents ? electron::api::WebContents::From(web_contents) : nullptr;
   *tab_id = contents ? contents->ID() : -1;
   *window_id = -1;
+  if (web_contents) {
+    if (auto* host =
+            extensions::ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+                web_contents->GetBrowserContext())) {
+      if (auto meta = host->GetTabMeta(web_contents)) {
+        *window_id = meta->window_id;
+      }
+    }
+  }
 }
 
 extensions::KioskDelegate* ElectronExtensionsBrowserClient::GetKioskDelegate() {

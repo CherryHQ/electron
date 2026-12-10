@@ -43,6 +43,7 @@
 #include "shell/browser/ui/inspectable_web_contents_delegate.h"
 #include "shell/browser/ui/inspectable_web_contents_view_delegate.h"
 #include "shell/common/api/api.mojom-forward.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 #include "shell/common/gin_helper/cleaned_up_at_exit.h"
 #include "shell/common/gin_helper/constructible.h"
 #include "shell/common/gin_helper/pinnable.h"
@@ -217,6 +218,11 @@ class WebContents final : public ExclusiveAccessContext,
   void Reload();
   void ReloadIgnoringCache();
   void DownloadURL(const GURL& url, gin::Arguments* args);
+  v8::Local<v8::Promise> Download(gin::Arguments* args);
+  browser_apis::SecurityStateInfo GetSecurityState() const;
+  bool ShowCertificateViewer();
+  v8::Local<v8::Promise> FillSavedCredential(v8::Isolate* isolate,
+                                             gin::Arguments* args);
   GURL GetURL() const;
   std::u16string GetTitle() const;
   bool IsLoading() const;
@@ -745,6 +751,7 @@ class WebContents final : public ExclusiveAccessContext,
       const content::MediaPlayerId& id,
       content::WebContentsObserver::MediaStoppedReason reason) override;
   void DidChangeThemeColor() override;
+  void DidChangeVisibleSecurityState() override;
   void OnCursorChanged(const ui::Cursor& cursor) override;
   void DidAcquireFullscreen(content::RenderFrameHost* rfh) override;
   void OnWebContentsFocused(

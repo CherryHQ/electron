@@ -4,21 +4,27 @@
 
 #include "shell/browser/extensions/api/tabs/tabs_api.h"
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 #include "base/command_line.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/strings/pattern.h"
 #include "base/types/expected.h"
 #include "chrome/common/url_constants.h"
 #include "components/url_formatter/url_fixer.h"
+#include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_entry.h"
+#include "content/public/common/url_constants.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_prefs.h"
+#include "extensions/common/constants.h"
 #include "extensions/common/error_utils.h"
 #include "extensions/common/extension_features.h"
 #include "extensions/common/feature_switch.h"
@@ -27,6 +33,7 @@
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
 #include "shell/browser/api/electron_api_web_contents.h"
+#include "shell/browser/extensions/electron_extension_browser_host.h"
 #include "shell/browser/extensions/electron_extension_tab_util.h"
 #include "shell/browser/native_window.h"
 #include "shell/browser/web_contents_zoom_controller.h"
@@ -133,10 +140,12 @@ ExecuteCodeFunction::InitResult ExecuteCodeInTabFunction::Init() {
   }
 
   if (tab_id == -1) {
-    // There's no useful concept of a "default tab" in Electron.
-    // TODO(nornagon): we could potentially kick this to an event to allow the
-    // app to decide what "default tab" means for them?
-    return set_init_result(VALIDATION_FAILURE);
+    if (auto* active =
+            GetElectronTabOrActive(std::nullopt, browser_context())) {
+      tab_id = active->ID();
+    } else {
+      return set_init_result(VALIDATION_FAILURE);
+    }
   }
 
   execute_tab_id_ = tab_id;
@@ -239,8 +248,9 @@ ExtensionFunction::ResponseAction TabsReloadFunction::Run() {
     bypass_cache = *params->reload_properties->bypass_cache;
   }
 
-  int tab_id = params->tab_id ? *params->tab_id : -1;
-  auto* contents = GetElectronTabById(tab_id, browser_context());
+  std::optional<int> opt_tab_id =
+      params->tab_id ? std::optional<int>(*params->tab_id) : std::nullopt;
+  auto* contents = GetElectronTabOrActive(opt_tab_id, browser_context());
   if (!contents)
     return RespondNow(Error("No such tab"));
 
@@ -280,18 +290,45 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
 
   base::ListValue result;
 
-  // Filter out webContents that don't belong to the current browser context.
   auto* bc = browser_context();
-  auto all_contents = electron::api::WebContents::GetWebContentsList();
-  all_contents.remove_if([&bc](electron::api::WebContents* wc) {
-    return (bc != wc->web_contents()->GetBrowserContext());
-  });
+  auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(bc);
+  std::vector<electron::api::WebContents*> candidate_contents;
+  if (host && host->IsTabIsolationEnabled()) {
+    for (content::WebContents* wc : host->GetRegisteredTabs()) {
+      if (auto* api_wc = electron::api::WebContents::From(wc))
+        candidate_contents.push_back(api_wc);
+    }
+  } else {
+    for (auto* wc : electron::api::WebContents::GetWebContentsList()) {
+      if (wc && wc->web_contents() &&
+          wc->web_contents()->GetBrowserContext() == bc) {
+        candidate_contents.push_back(wc);
+      }
+    }
+    std::sort(candidate_contents.begin(), candidate_contents.end(),
+              [](const auto* a, const auto* b) { return a->ID() < b->ID(); });
+  }
 
-  for (auto* contents : all_contents) {
+  int current_window_id = 1;
+  if (host) {
+    if (content::WebContents* active_wc = host->GetActiveTab()) {
+      if (auto active_meta = host->GetTabMeta(active_wc))
+        current_window_id = active_meta->window_id;
+    }
+  }
+
+  std::map<int, int> per_window_fallback_index;
+  for (auto* contents : candidate_contents) {
     if (!contents || !contents->web_contents())
       continue;
 
     auto* wc = contents->web_contents();
+    std::optional<ExtensionTabMeta> meta =
+        host ? host->GetTabMeta(wc) : std::nullopt;
+    bool is_active = meta ? meta->active : contents->IsFocused();
+    int effective_window_id = meta ? meta->window_id : 1;
+    int& next_win_index = per_window_fallback_index[effective_window_id];
+    int effective_index = meta ? meta->index : next_win_index++;
 
     // Match webContents audible value.
     if (!MatchesBool(audible, wc->IsCurrentlyAudible()))
@@ -302,8 +339,32 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
       continue;
 
     // Match webContents active status.
-    if (!MatchesBool(params->query_info.active, contents->IsFocused()))
+    if (!MatchesBool(params->query_info.active, is_active))
       continue;
+
+    if (!MatchesBool(params->query_info.current_window,
+                     effective_window_id == current_window_id)) {
+      continue;
+    }
+
+    if (!MatchesBool(params->query_info.last_focused_window,
+                     effective_window_id == current_window_id)) {
+      continue;
+    }
+
+    if (params->query_info.window_id) {
+      const int target_win =
+          *params->query_info.window_id == extension_misc::kCurrentWindowId
+              ? current_window_id
+              : *params->query_info.window_id;
+      if (effective_window_id != target_win)
+        continue;
+    }
+
+    if (params->query_info.index &&
+        effective_index != *params->query_info.index) {
+      continue;
+    }
 
     const GURL& committed_url = wc->GetLastCommittedURL();
     const bool has_privileged_access = CanAccessPrivilegedTabFields(
@@ -326,11 +387,15 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
 
     tabs::Tab tab;
     tab.id = contents->ID();
+    if (meta) {
+      tab.index = meta->index;
+      tab.window_id = meta->window_id;
+    }
     if (has_privileged_access) {
       tab.title = base::UTF16ToUTF8(wc->GetTitle());
       tab.url = committed_url.spec();
     }
-    tab.active = contents->IsFocused();
+    tab.active = is_active;
     tab.audible = contents->IsCurrentlyAudible();
     tab.muted_info = CreateMutedInfo(wc);
     // TODO: Add proper support for split views
@@ -355,13 +420,21 @@ ExtensionFunction::ResponseAction TabsGetFunction::Run() {
   tab.id = tab_id;
 
   auto* wc = contents->web_contents();
+  auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+      browser_context());
+  std::optional<ExtensionTabMeta> meta =
+      host ? host->GetTabMeta(wc) : std::nullopt;
+  if (meta) {
+    tab.index = meta->index;
+    tab.window_id = meta->window_id;
+  }
   if (CanAccessPrivilegedTabFields(extension(), contents->ID(),
                                    wc->GetLastCommittedURL())) {
     tab.url = wc->GetLastCommittedURL().spec();
     tab.title = base::UTF16ToUTF8(wc->GetTitle());
   }
 
-  tab.active = contents->IsFocused();
+  tab.active = meta ? meta->active : contents->IsFocused();
   tab.last_accessed = wc->GetLastActiveTime().InMillisecondsFSinceUnixEpoch();
   // TODO: Add proper support for split views
   tab.split_view_id = -1;
@@ -374,8 +447,9 @@ ExtensionFunction::ResponseAction TabsSetZoomFunction::Run() {
       tabs::SetZoom::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  int tab_id = params->tab_id ? *params->tab_id : -1;
-  auto* contents = GetElectronTabById(tab_id, browser_context());
+  std::optional<int> opt_tab_id =
+      params->tab_id ? std::optional<int>(*params->tab_id) : std::nullopt;
+  auto* contents = GetElectronTabOrActive(opt_tab_id, browser_context());
   if (!contents)
     return RespondNow(Error("No such tab"));
 
@@ -401,8 +475,9 @@ ExtensionFunction::ResponseAction TabsGetZoomFunction::Run() {
       tabs::GetZoomSettings::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  int tab_id = params->tab_id ? *params->tab_id : -1;
-  auto* contents = GetElectronTabById(tab_id, browser_context());
+  std::optional<int> opt_tab_id =
+      params->tab_id ? std::optional<int>(*params->tab_id) : std::nullopt;
+  auto* contents = GetElectronTabOrActive(opt_tab_id, browser_context());
   if (!contents)
     return RespondNow(Error("No such tab"));
 
@@ -415,8 +490,9 @@ ExtensionFunction::ResponseAction TabsGetZoomSettingsFunction::Run() {
       tabs::GetZoomSettings::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  int tab_id = params->tab_id ? *params->tab_id : -1;
-  auto* contents = GetElectronTabById(tab_id, browser_context());
+  std::optional<int> opt_tab_id =
+      params->tab_id ? std::optional<int>(*params->tab_id) : std::nullopt;
+  auto* contents = GetElectronTabOrActive(opt_tab_id, browser_context());
   if (!contents)
     return RespondNow(Error("No such tab"));
 
@@ -439,8 +515,9 @@ ExtensionFunction::ResponseAction TabsSetZoomSettingsFunction::Run() {
       tabs::SetZoomSettings::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  int tab_id = params->tab_id ? *params->tab_id : -1;
-  auto* contents = GetElectronTabById(tab_id, browser_context());
+  std::optional<int> opt_tab_id =
+      params->tab_id ? std::optional<int>(*params->tab_id) : std::nullopt;
+  auto* contents = GetElectronTabOrActive(opt_tab_id, browser_context());
   if (!contents)
     return RespondNow(Error("No such tab"));
 
@@ -554,8 +631,18 @@ base::expected<GURL, std::string> PrepareURLForNavigation(
         ErrorUtils::FormatErrorMessage(kInvalidUrlError, url_string));
   }
 
+  GURL inner_url = url;
+  for (int depth = 0;
+       depth < 4 && inner_url.SchemeIs(content::kViewSourceScheme); ++depth) {
+    inner_url = url_formatter::FixupURL(inner_url.GetContent(), "");
+  }
+  if (!inner_url.is_valid() || inner_url.SchemeIs(content::kViewSourceScheme)) {
+    return base::unexpected(
+        ErrorUtils::FormatErrorMessage("Invalid url: \"*\".", url_string));
+  }
+
   // Don't let the extension use JavaScript URLs in API triggered navigations.
-  if (url.SchemeIs(url::kJavaScriptScheme)) {
+  if (inner_url.SchemeIs(url::kJavaScriptScheme)) {
     const char kJavaScriptUrlsNotAllowedInExtensionNavigations[] =
         "JavaScript URLs are not allowed in API based extension navigations. "
         "Use "
@@ -564,7 +651,7 @@ base::expected<GURL, std::string> PrepareURLForNavigation(
   }
 
   // Don't let the extension crash the browser or renderers.
-  if (IsKillURL(url)) {
+  if (IsKillURL(inner_url)) {
     const char kNoCrashBrowserError[] =
         "I'm sorry. I'm afraid I can't do that.";
     return base::unexpected(kNoCrashBrowserError);
@@ -572,7 +659,7 @@ base::expected<GURL, std::string> PrepareURLForNavigation(
 
   // Don't let the extension navigate directly to devtools scheme pages, unless
   // they have applicable permissions.
-  if (url.SchemeIs(content::kChromeDevToolsScheme)) {
+  if (inner_url.SchemeIs(content::kChromeDevToolsScheme)) {
     bool has_permission =
         extension && (extension->permissions_data()->HasAPIPermission(
                           mojom::APIPermissionID::kDevtools) ||
@@ -587,20 +674,29 @@ base::expected<GURL, std::string> PrepareURLForNavigation(
     }
   }
 
-  // Don't let the extension navigate directly to chrome-untrusted scheme pages.
-  if (url.SchemeIs(content::kChromeUIUntrustedScheme)) {
-    const char kCannotNavigateToChromeUntrusted[] =
-        "Cannot navigate to a chrome-untrusted:// page.";
-    return base::unexpected(kCannotNavigateToChromeUntrusted);
+  // Don't let the extension navigate directly to chrome-untrusted or chrome://.
+  if (inner_url.SchemeIs(content::kChromeUIUntrustedScheme) ||
+      inner_url.SchemeIs(content::kChromeUIScheme)) {
+    return base::unexpected("Cannot navigate to a privileged browser page.");
   }
 
   // Don't let the extension navigate directly to file scheme pages, unless
   // they have file access.
-  if (url.SchemeIsFile() &&
-      !AllowFileAccess(extension->id(), browser_context)) {
+  if (inner_url.SchemeIsFile() &&
+      (!extension || !AllowFileAccess(extension->id(), browser_context))) {
     const char kFileUrlsNotAllowedInExtensionNavigations[] =
         "Cannot navigate to a file URL without local file access.";
     return base::unexpected(kFileUrlsNotAllowedInExtensionNavigations);
+  }
+
+  const bool allowed_scheme =
+      inner_url.SchemeIsHTTPOrHTTPS() || inner_url.SchemeIs(kExtensionScheme) ||
+      inner_url.IsAboutBlank() || inner_url.IsAboutSrcdoc() ||
+      inner_url.SchemeIs(content::kChromeDevToolsScheme) ||
+      inner_url.SchemeIsFile();
+  if (!allowed_scheme) {
+    return base::unexpected(
+        "Unsupported URL scheme in extension tab navigation.");
   }
 
   return url;
@@ -608,38 +704,78 @@ base::expected<GURL, std::string> PrepareURLForNavigation(
 
 }  // namespace
 
-TabsUpdateFunction::TabsUpdateFunction() : web_contents_(nullptr) {}
+TabsUpdateFunction::TabsUpdateFunction() = default;
+TabsUpdateFunction::~TabsUpdateFunction() = default;
 
 ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
   std::optional<tabs::Update::Params> params =
       tabs::Update::Params::Create(args());
   EXTENSION_FUNCTION_VALIDATE(params);
 
-  int tab_id = params->tab_id ? *params->tab_id : -1;
-  auto* contents = GetElectronTabById(tab_id, browser_context());
-  if (!contents)
+  std::optional<int> opt_tab_id =
+      params->tab_id ? std::optional<int>(*params->tab_id) : std::nullopt;
+  auto* contents = GetElectronTabOrActive(opt_tab_id, browser_context());
+  if (!contents || !contents->web_contents())
     return RespondNow(Error("No such tab"));
 
-  web_contents_ = contents->web_contents();
+  const int resolved_tab_id = contents->ID();
+  web_contents_ = contents->web_contents()->GetWeakPtr();
 
   // Navigate the tab to a new location if the url is different.
   std::string error;
   if (params->update_properties.url) {
     std::string updated_url = *params->update_properties.url;
-    if (!UpdateURL(updated_url, tab_id, &error))
+    if (!UpdateURL(updated_url, resolved_tab_id, &error))
       return RespondNow(Error(std::move(error)));
   }
 
+  if (!web_contents_)
+    return RespondNow(Error("Tab was closed"));
+
   if (params->update_properties.muted) {
-    contents->SetAudioMuted(*params->update_properties.muted);
+    if (auto* api_wc = electron::api::WebContents::From(web_contents_.get()))
+      api_wc->SetAudioMuted(*params->update_properties.muted);
   }
 
+  if (params->update_properties.active && *params->update_properties.active) {
+    auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+        browser_context());
+    if (!host || !host->delegate().activate_tab) {
+      return RespondNow(Error("Tab activation is not supported"));
+    }
+    auto activate_cb = host->delegate().activate_tab;
+    activate_cb.Run(resolved_tab_id,
+                    base::BindOnce(&TabsUpdateFunction::OnActivateTabComplete,
+                                   base::WrapRefCounted(this)));
+    return did_respond() ? AlreadyResponded() : RespondLater();
+  }
+
+  if (!web_contents_)
+    return RespondNow(Error("Tab was closed"));
+
   return RespondNow(GetResult());
+}
+
+void TabsUpdateFunction::OnActivateTabComplete(bool ok,
+                                               const std::string& error) {
+  if (!ok) {
+    Respond(Error(error.empty() ? "Failed to activate tab" : error));
+    return;
+  }
+  if (!web_contents_) {
+    Respond(Error("Tab was closed"));
+    return;
+  }
+  Respond(GetResult());
 }
 
 bool TabsUpdateFunction::UpdateURL(const std::string& url_string,
                                    int tab_id,
                                    std::string* error) {
+  if (!web_contents_) {
+    *error = "Tab was closed";
+    return false;
+  }
   auto url =
       PrepareURLForNavigation(url_string, extension(), browser_context());
   if (!url.has_value()) {
@@ -676,19 +812,22 @@ bool TabsUpdateFunction::UpdateURL(const std::string& url_string,
     return false;
   }
 
-  DCHECK_EQ(url,
-            web_contents_->GetController().GetPendingEntry()->GetVirtualURL());
+  if (web_contents_) {
+    if (auto* pending = web_contents_->GetController().GetPendingEntry())
+      DCHECK_EQ(url, pending->GetVirtualURL());
+  }
 
   return true;
 }
 
 ExtensionFunction::ResponseValue TabsUpdateFunction::GetResult() {
-  if (!has_callback())
+  if (!has_callback() || !web_contents_)
     return NoArguments();
 
   tabs::Tab tab;
 
-  auto* api_web_contents = electron::api::WebContents::From(web_contents_);
+  auto* api_web_contents =
+      electron::api::WebContents::From(web_contents_.get());
   tab.id = (api_web_contents ? api_web_contents->ID() : -1);
 
   if (CanAccessPrivilegedTabFields(
@@ -698,14 +837,141 @@ ExtensionFunction::ResponseValue TabsUpdateFunction::GetResult() {
     tab.title = base::UTF16ToUTF8(web_contents_->GetTitle());
   }
 
+  auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+      browser_context());
+  std::optional<ExtensionTabMeta> meta =
+      host ? host->GetTabMeta(web_contents_.get()) : std::nullopt;
+  if (meta) {
+    tab.index = meta->index;
+    tab.window_id = meta->window_id;
+  }
+
   if (api_web_contents)
-    tab.active = api_web_contents->IsFocused();
-  tab.muted_info = CreateMutedInfo(web_contents_);
+    tab.active = meta ? meta->active : api_web_contents->IsFocused();
+  tab.muted_info = CreateMutedInfo(web_contents_.get());
   tab.audible = web_contents_->IsCurrentlyAudible();
   // TODO: Add proper support for split views
   tab.split_view_id = -1;
 
   return ArgumentList(tabs::Get::Results::Create(tab));
+}
+
+ExtensionFunction::ResponseAction TabsCreateFunction::Run() {
+  std::optional<tabs::Create::Params> params =
+      tabs::Create::Params::Create(args());
+  EXTENSION_FUNCTION_VALIDATE(params);
+
+  auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+      browser_context());
+  if (!host || !host->delegate().create_tab)
+    return RespondNow(Error("chrome.tabs.create requires a browser delegate"));
+
+  std::string target_url;
+  if (params->create_properties.url) {
+    auto resolved = PrepareURLForNavigation(*params->create_properties.url,
+                                            extension(), browser_context());
+    if (!resolved.has_value())
+      return RespondNow(Error(resolved.error()));
+    target_url = resolved->spec();
+  }
+
+  bool active = params->create_properties.active.value_or(true);
+  std::optional<int> target_window_id = params->create_properties.window_id;
+  if (target_window_id && *target_window_id < 0)
+    target_window_id.reset();
+  auto create_cb = host->delegate().create_tab;
+  create_cb.Run(
+      target_url, target_window_id, active,
+      base::BindOnce(
+          [](scoped_refptr<TabsCreateFunction> self,
+             const std::string& fallback_url,
+             std::optional<int> fallback_window_id, bool fallback_active,
+             int created_tab_id, const std::string& error) {
+            if (!error.empty() || created_tab_id <= 0) {
+              self->Respond(
+                  self->Error(error.empty() ? "Failed to create tab" : error));
+              return;
+            }
+            tabs::Tab tab;
+            tab.id = created_tab_id;
+            tab.group_id = -1;
+            tab.split_view_id = -1;
+            tab.window_id = fallback_window_id.value_or(1);
+            tab.selected = fallback_active;
+            tab.highlighted = fallback_active;
+            tab.active = fallback_active;
+            tab.auto_discardable = true;
+            tab.incognito = self->browser_context() &&
+                            self->browser_context()->IsOffTheRecord();
+            if (!fallback_url.empty())
+              tab.url = fallback_url;
+            if (auto* contents = GetElectronTabById(created_tab_id,
+                                                    self->browser_context())) {
+              if (auto* wc = contents->web_contents()) {
+                if (CanAccessPrivilegedTabFields(self->extension(),
+                                                 created_tab_id,
+                                                 wc->GetLastCommittedURL())) {
+                  if (wc->GetLastCommittedURL().is_valid())
+                    tab.url = wc->GetLastCommittedURL().spec();
+                  tab.title = base::UTF16ToUTF8(wc->GetTitle());
+                }
+              }
+            }
+            self->Respond(
+                self->ArgumentList(tabs::Create::Results::Create(tab)));
+          },
+          base::WrapRefCounted(this), target_url, target_window_id, active));
+
+  return did_respond() ? AlreadyResponded() : RespondLater();
+}
+
+ExtensionFunction::ResponseAction TabsRemoveFunction::Run() {
+  std::optional<tabs::Remove::Params> params =
+      tabs::Remove::Params::Create(args());
+  EXTENSION_FUNCTION_VALIDATE(params);
+
+  auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+      browser_context());
+  if (!host || !host->delegate().close_tab)
+    return RespondNow(Error("chrome.tabs.remove requires a browser delegate"));
+
+  std::vector<int> tab_ids;
+  if (params->tab_ids.as_integer) {
+    tab_ids.push_back(*params->tab_ids.as_integer);
+  } else if (params->tab_ids.as_integers) {
+    tab_ids = *params->tab_ids.as_integers;
+  }
+  if (tab_ids.empty())
+    return RespondNow(Error("No tab IDs specified"));
+
+  for (int tab_id : tab_ids) {
+    if (!GetElectronTabById(tab_id, browser_context()))
+      return RespondNow(Error("No such tab"));
+  }
+
+  auto close_cb = host->delegate().close_tab;
+  remaining_ = tab_ids.size();
+  first_error_.clear();
+
+  for (int tab_id : tab_ids) {
+    close_cb.Run(tab_id, base::BindOnce(&TabsRemoveFunction::OnTabClosed,
+                                        base::WrapRefCounted(this)));
+  }
+
+  return did_respond() ? AlreadyResponded() : RespondLater();
+}
+
+void TabsRemoveFunction::OnTabClosed(bool ok, const std::string& error) {
+  if (!ok && first_error_.empty()) {
+    first_error_ = error.empty() ? "Failed to close tab" : error;
+  }
+  if (--remaining_ == 0) {
+    if (!first_error_.empty()) {
+      Respond(Error(first_error_));
+    } else {
+      Respond(NoArguments());
+    }
+  }
 }
 
 }  // namespace extensions

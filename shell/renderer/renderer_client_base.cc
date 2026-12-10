@@ -36,7 +36,21 @@
 #include "shell/renderer/browser_exposed_renderer_interfaces.h"
 #include "shell/renderer/content_settings_observer.h"
 #include "shell/renderer/electron_api_service_impl.h"
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/autofill/content/renderer/autofill_agent.h"
+#include "components/autofill/content/renderer/form_autofill_util.h"
+#include "components/autofill/content/renderer/password_autofill_agent.h"
+#include "components/autofill/content/renderer/password_generation_agent.h"
+#include "components/autofill/core/common/unique_ids.h"
+#include "content/public/renderer/render_frame_observer.h"
+#include "mojo/public/cpp/bindings/associated_receiver_set.h"
+#include "shell/common/api/api.mojom.h"
+#include "third_party/blink/public/web/web_document.h"
+#include "third_party/blink/public/web/web_form_control_element.h"
+#include "third_party/blink/public/web/web_input_element.h"
+#else
 #include "shell/renderer/electron_autofill_agent.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "shell/renderer/oom_stack_trace.h"
 #include "shell/renderer/security_warnings.h"
 #include "third_party/abseil-cpp/absl/strings/str_format.h"
@@ -61,7 +75,11 @@
 
 #if BUILDFLAG(ENABLE_PDF_VIEWER)
 #include "components/pdf/renderer/internal_plugin_renderer_helpers.h"
-#endif  // BUILDFLAG(ENABLE_PDF_VIEWER)
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/visitedlink/renderer/visitedlink_reader.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 #if BUILDFLAG(IS_WIN)
 #include <shlobj.h>
@@ -137,6 +155,58 @@ class ExtensionURLLoaderThrottleProvider
   void SetOnline(bool is_online) override {}
 };
 #endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+class ElectronPasswordSubmitterImpl final
+    : public content::RenderFrameObserver,
+      public mojom::ElectronPasswordSubmitter {
+ public:
+  explicit ElectronPasswordSubmitterImpl(content::RenderFrame* render_frame)
+      : content::RenderFrameObserver(render_frame) {
+    render_frame->GetAssociatedInterfaceRegistry()
+        ->AddInterface<mojom::ElectronPasswordSubmitter>(
+            base::BindRepeating(&ElectronPasswordSubmitterImpl::BindReceiver,
+                                base::Unretained(this)));
+  }
+
+  ElectronPasswordSubmitterImpl(const ElectronPasswordSubmitterImpl&) = delete;
+  ElectronPasswordSubmitterImpl& operator=(
+      const ElectronPasswordSubmitterImpl&) = delete;
+
+ private:
+  ~ElectronPasswordSubmitterImpl() override = default;
+
+  void BindReceiver(
+      mojo::PendingAssociatedReceiver<mojom::ElectronPasswordSubmitter>
+          receiver) {
+    receivers_.Add(this, std::move(receiver));
+  }
+
+  // content::RenderFrameObserver:
+  void OnDestruct() override { delete this; }
+
+  // mojom::ElectronPasswordSubmitter:
+  void SubmitField(uint64_t field_renderer_id,
+                   SubmitFieldCallback callback) override {
+    blink::WebFormControlElement form_control =
+        autofill::form_util::GetFormControlByRendererId(
+            autofill::FieldRendererId(field_renderer_id));
+    if (!form_control.IsNull() && render_frame() &&
+        render_frame()->GetWebFrame() &&
+        form_control.GetDocument() ==
+            render_frame()->GetWebFrame()->GetDocument()) {
+      blink::WebInputElement input =
+          form_control.DynamicTo<blink::WebInputElement>();
+      if (!input.IsNull()) {
+        input.DispatchSimulatedEnter();
+      }
+    }
+    std::move(callback).Run();
+  }
+
+  mojo::AssociatedReceiverSet<mojom::ElectronPasswordSubmitter> receivers_;
+};
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 void SetIsWebView(v8::Isolate* isolate, v8::Local<v8::Object> object) {
   gin_helper::Dictionary dict(isolate, object);
@@ -293,6 +363,10 @@ void RendererClientBase::RenderThreadStarted() {
   spellcheck_ = std::make_unique<SpellCheck>(this);
 #endif
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  visited_link_reader_ = std::make_unique<visitedlink::VisitedLinkReader>();
+#endif
+
   blink::WebCustomElement::AddEmbedderCustomElementName("webview");
   blink::WebCustomElement::AddEmbedderCustomElementName("browserplugin");
 
@@ -361,10 +435,19 @@ void RendererClientBase::SetPendingCreateNewWindowStartupData(
 
 void RendererClientBase::RenderFrameCreated(
     content::RenderFrame* render_frame) {
-#if defined(TOOLKIT_VIEWS)
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  auto* associated_interfaces = render_frame->GetAssociatedInterfaceRegistry();
+  auto password_autofill_agent =
+      std::make_unique<autofill::PasswordAutofillAgent>(render_frame,
+                                                        associated_interfaces);
+  new autofill::AutofillAgent(render_frame, std::move(password_autofill_agent),
+                              /*password_generation_agent=*/nullptr,
+                              associated_interfaces);
+  new ElectronPasswordSubmitterImpl(render_frame);
+#elif defined(TOOLKIT_VIEWS)
   new AutofillAgent(render_frame,
                     render_frame->GetAssociatedInterfaceRegistry());
-#endif
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   new ContentSettingsObserver(render_frame);
 #if BUILDFLAG(ENABLE_PRINTING)
   new printing::PrintRenderFrameHelper(
@@ -753,5 +836,33 @@ void RendererClientBase::AllowGuestViewElementDefinition(
       context->GetCreationContextChecked(isolate), register_cb,
       v8::Null(isolate), 0, nullptr, base::NullCallback());
 }
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+uint64_t RendererClientBase::VisitedLinkHash(std::string_view canonical_url) {
+  return visited_link_reader_
+             ? visited_link_reader_->ComputeURLFingerprint(canonical_url)
+             : 0;
+}
+
+uint64_t RendererClientBase::PartitionedVisitedLinkFingerprint(
+    std::string_view canonical_link_url,
+    const net::SchemefulSite& top_level_site,
+    const url::Origin& frame_origin) {
+  return visited_link_reader_
+             ? visited_link_reader_->ComputePartitionedFingerprint(
+                   canonical_link_url, top_level_site, frame_origin)
+             : 0;
+}
+
+bool RendererClientBase::IsLinkVisited(uint64_t link_hash) {
+  return visited_link_reader_ && visited_link_reader_->IsVisited(link_hash);
+}
+
+void RendererClientBase::AddOrUpdateVisitedLinkSalt(const url::Origin& origin,
+                                                    uint64_t salt) {
+  if (visited_link_reader_)
+    visited_link_reader_->AddOrUpdateSalt(origin, salt);
+}
+#endif
 
 }  // namespace electron

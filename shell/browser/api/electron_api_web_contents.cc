@@ -36,6 +36,7 @@
 #include "base/threading/scoped_blocking_call.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/unguessable_token.h"
+#include "base/uuid.h"
 #include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_eye_dropper.h"
@@ -103,6 +104,7 @@
 #include "mojo/public/cpp/platform/platform_handle.h"
 #include "mojo/public/cpp/system/platform_handle.h"
 #include "net/base/net_errors.h"
+#include "net/http/http_util.h"
 #include "printing/buildflags/buildflags.h"
 #include "services/network/public/cpp/web_sandbox_flags.h"
 #include "services/network/public/mojom/web_sandbox_flags.mojom-shared.h"
@@ -111,7 +113,9 @@
 #include "shell/browser/api/electron_api_app.h"
 #include "shell/browser/api/electron_api_browser_window.h"
 #include "shell/browser/api/electron_api_debugger.h"
+#include "shell/browser/api/electron_api_download_item.h"
 #include "shell/browser/api/electron_api_session.h"
+#include "shell/browser/api/electron_api_session_downloads.h"
 #include "shell/browser/api/electron_api_web_frame_main.h"
 #include "shell/browser/api/frame_subscriber.h"
 #include "shell/browser/api/message_port.h"
@@ -122,6 +126,7 @@
 #include "shell/browser/electron_browser_client.h"
 #include "shell/browser/electron_browser_context.h"
 #include "shell/browser/electron_browser_main_parts.h"
+#include "shell/browser/electron_download_manager_delegate.h"
 #include "shell/browser/electron_navigation_throttle.h"
 #include "shell/browser/electron_permission_manager.h"
 #include "shell/browser/file_select_helper.h"
@@ -129,9 +134,17 @@
 #include "shell/browser/native_window.h"
 #include "shell/browser/osr/osr_render_widget_host_view.h"
 #include "shell/browser/osr/osr_web_contents_view.h"
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "shell/browser/history/electron_history_tab_helper.h"
+#include "shell/browser/passwords/electron_password_manager_client.h"
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "shell/browser/preload_script.h"
 #include "shell/browser/renderer_startup_data.h"
+#include "shell/browser/security/security_state_helper.h"
 #include "shell/browser/session_preferences.h"
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
+#include "shell/browser/ui/certificate_viewer.h"
+#endif
 #include "shell/browser/ui/devtools_context_menu.h"
 #include "shell/browser/ui/drag_util.h"
 #include "shell/browser/ui/draggable_region_debugger.h"
@@ -151,6 +164,7 @@
 #include "shell/common/electron_constants.h"
 #include "shell/common/gin_converters/base_converter.h"
 #include "shell/common/gin_converters/blink_converter.h"
+#include "shell/common/gin_converters/browser_apis_converter.h"
 #include "shell/common/gin_converters/callback_converter.h"
 #include "shell/common/gin_converters/content_converter.h"
 #include "shell/common/gin_converters/file_path_converter.h"
@@ -1000,6 +1014,14 @@ WebContents::WebContents(v8::Isolate* isolate,
   web_contents->SetUserData(kElectronApiWebContentsKey,
                             std::make_unique<UserDataLink>(GetWeakPtr()));
   InitZoomController(web_contents, gin::Dictionary::CreateEmpty(isolate));
+  AutofillDriverFactory::CreateForWebContents(web_contents);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  passwords::ElectronPasswordManagerClient::CreateForWebContents(web_contents);
+  if (GetBrowserContext()->IsHistoryEnabled() &&
+      (!is_guest() || GetBrowserContext()->ShouldRecordWebviewHistory())) {
+    history_api::ElectronHistoryTabHelper::CreateForWebContents(web_contents);
+  }
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 }
 
 WebContents::WebContents(v8::Isolate* isolate,
@@ -1253,6 +1275,12 @@ void WebContents::InitWithSessionAndOptions(
   web_contents()->NotifyPreferencesChanged();
 
   InitZoomController(web_contents(), options);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  if (GetBrowserContext()->IsHistoryEnabled() &&
+      (!is_guest() || GetBrowserContext()->ShouldRecordWebviewHistory())) {
+    history_api::ElectronHistoryTabHelper::CreateForWebContents(web_contents());
+  }
+#endif
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
   extensions::ElectronExtensionWebContentsObserver::CreateForWebContents(
       web_contents());
@@ -1261,6 +1289,10 @@ void WebContents::InitWithSessionAndOptions(
 #endif
 
   AutofillDriverFactory::CreateForWebContents(web_contents());
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  passwords::ElectronPasswordManagerClient::CreateForWebContents(
+      web_contents());
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
   SetUserAgent(GetBrowserContext()->GetUserAgent());
 
@@ -2514,6 +2546,13 @@ void WebContents::DidChangeThemeColor() {
   }
 }
 
+void WebContents::DidChangeVisibleSecurityState() {
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  Emit("security-state-changed",
+       browser_apis::BuildSecurityState(web_contents()));
+#endif
+}
+
 void WebContents::DidAcquireFullscreen(content::RenderFrameHost* rfh) {
   set_fullscreen_frame(rfh);
 }
@@ -2904,7 +2943,23 @@ void WebContents::DidFinishNavigation(
         // Ensure zoom is updated before JS handlers see the event.
         if (auto* zc = GetZoomController())
           zc->ProcessNavigationZoom(navigation_handle);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+        base::DictValue nav_details;
+        nav_details.Set("transitionType",
+                        browser_apis::PageTransitionToString(
+                            navigation_handle->GetPageTransition()));
+        base::ListValue redirect_chain;
+        for (const auto& redirect_url : navigation_handle->GetRedirectChain())
+          redirect_chain.Append(redirect_url.spec());
+        nav_details.Set("redirectChain", std::move(redirect_chain));
+        nav_details.Set("httpStatusCode", http_response_code);
+        nav_details.Set("wasRendererInitiated",
+                        navigation_handle->IsRendererInitiated());
+        Emit("did-navigate", url, http_response_code, http_status_text,
+             nav_details);
+#else
         Emit("did-navigate", url, http_response_code, http_status_text);
+#endif
       }
     }
 
@@ -3422,6 +3477,324 @@ void WebContents::DownloadURL(const GURL& url, gin::Arguments* args) {
   auto* download_manager =
       web_contents()->GetBrowserContext()->GetDownloadManager();
   download_manager->DownloadUrl(std::move(download_params));
+}
+
+v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
+  v8::Isolate* isolate = args->isolate();
+  gin_helper::Promise<v8::Local<v8::Value>> promise(isolate);
+  v8::Local<v8::Promise> handle = promise.GetHandle();
+
+  gin_helper::Dictionary options;
+  if (!args->GetNext(&options)) {
+    promise.RejectWithErrorMessage("options must be an object");
+    return handle;
+  }
+
+  GURL url;
+  if (!options.Get("url", &url) || !url.is_valid()) {
+    promise.RejectWithErrorMessage("options.url must be a valid URL");
+    return handle;
+  }
+
+  GURL download_url = url;
+  std::u16string asar_file_name;
+  const bool from_asar =
+      asar::GetExtractedFileURL(url, &download_url, &asar_file_name);
+  if (!from_asar && !url.SchemeIsHTTPOrHTTPS() && !url.SchemeIsBlob() &&
+      !url.SchemeIs(url::kDataScheme)) {
+    promise.RejectWithErrorMessage(
+        "options.url must use http:, https:, blob:, or data: scheme");
+    return handle;
+  }
+
+  std::map<std::string, std::string> headers;
+  v8::Local<v8::Value> headers_val;
+  if (options.Get("headers", &headers_val) && !headers_val->IsUndefined()) {
+    if (!gin::ConvertFromV8(isolate, headers_val, &headers)) {
+      promise.RejectWithErrorMessage(
+          "Invalid value for headers - must be an object");
+      return handle;
+    }
+    for (const auto& [name, value] : headers) {
+      if (!net::HttpUtil::IsValidHeaderName(name) ||
+          !net::HttpUtil::IsValidHeaderValue(value)) {
+        promise.RejectWithErrorMessage(
+            "Invalid HTTP header in options.headers");
+        return handle;
+      }
+      const std::string lower = base::ToLowerASCII(name);
+      if (lower == "host" || lower == "cookie" ||
+          lower == "proxy-authorization" || lower == "content-length" ||
+          lower == "transfer-encoding" || lower == "connection" ||
+          lower == "te" || lower == "upgrade") {
+        promise.RejectWithErrorMessage(
+            "Restricted HTTP header is not allowed in options.headers");
+        return handle;
+      }
+    }
+  }
+
+  base::FilePath save_path;
+  v8::Local<v8::Value> save_path_val;
+  if (options.Get("savePath", &save_path_val) &&
+      !save_path_val->IsUndefined()) {
+    if (!gin::ConvertFromV8(isolate, save_path_val, &save_path) ||
+        !browser_apis::IsValidAbsoluteSavePath(save_path)) {
+      promise.RejectWithErrorMessage(
+          "options.savePath must be an absolute path without '..'");
+      return handle;
+    }
+  }
+
+  bool prompt = false;
+  v8::Local<v8::Value> prompt_val;
+  if (options.Get("prompt", &prompt_val) && !prompt_val->IsUndefined()) {
+    if (!gin::ConvertFromV8(isolate, prompt_val, &prompt)) {
+      promise.RejectWithErrorMessage("options.prompt must be a boolean");
+      return handle;
+    }
+  }
+
+  int64_t max_bytes = 0;
+  v8::Local<v8::Value> max_bytes_val;
+  if (options.Get("maxBytes", &max_bytes_val) &&
+      !max_bytes_val->IsUndefined()) {
+    double max_bytes_double = 0;
+    if (!gin::ConvertFromV8(isolate, max_bytes_val, &max_bytes_double) ||
+        !browser_apis::IsValidMaxBytes(max_bytes_double)) {
+      promise.RejectWithErrorMessage(
+          "options.maxBytes must be a finite positive integer");
+      return handle;
+    }
+    max_bytes = static_cast<int64_t>(max_bytes_double);
+  }
+
+  auto* browser_context =
+      static_cast<ElectronBrowserContext*>(web_contents()->GetBrowserContext());
+  auto* download_manager =
+      browser_context ? browser_context->GetDownloadManager() : nullptr;
+  if (!browser_context || !download_manager) {
+    promise.RejectWithErrorMessage("Download manager is unavailable");
+    return handle;
+  }
+
+  std::unique_ptr<download::DownloadUrlParameters> download_params(
+      content::DownloadRequestUtils::CreateDownloadForWebContentsMainFrame(
+          web_contents(), download_url, MISSING_TRAFFIC_ANNOTATION));
+  if (from_asar) {
+    download_params->set_suggested_name(asar_file_name);
+    download_params->set_initiator(std::nullopt);
+  }
+  const std::string guid = base::Uuid::GenerateRandomV4().AsLowercaseString();
+  download_params->set_guid(guid);
+  download_params->set_prompt(prompt);
+
+  for (const auto& [name, value] : headers) {
+    if (base::ToLowerASCII(name) ==
+        base::ToLowerASCII(net::HttpRequestHeaders::kReferer)) {
+      download_params->set_referrer(GURL(value));
+      continue;
+    }
+    download_params->add_request_header(name, value);
+  }
+
+  auto* delegate = static_cast<ElectronDownloadManagerDelegate*>(
+      browser_context->GetDownloadManagerDelegate());
+  if (delegate) {
+    delegate->RegisterPendingDownloadOptions(
+        guid, ElectronDownloadManagerDelegate::PendingDownloadOptions{
+                  save_path, max_bytes, prompt});
+  }
+
+  download_params->set_callback(base::BindOnce(
+      [](gin_helper::Promise<v8::Local<v8::Value>> promise,
+         base::WeakPtr<ElectronBrowserContext> weak_context, std::string guid,
+         download::DownloadItem* item,
+         download::DownloadInterruptReason reason) {
+        if (!item) {
+          if (weak_context) {
+            if (auto* delegate = static_cast<ElectronDownloadManagerDelegate*>(
+                    weak_context->GetDownloadManagerDelegate())) {
+              delegate->ClearPendingDownloadOptions(guid);
+            }
+          }
+          promise.RejectWithErrorMessage(
+              "Download failed to start: " +
+              download::DownloadInterruptReasonToString(reason));
+          return;
+        }
+        v8::Isolate* isolate = JavascriptEnvironment::GetIsolate();
+        v8::HandleScope scope(isolate);
+        v8::Local<v8::Context> context = promise.GetContext();
+        if (context.IsEmpty())
+          context = isolate->GetCurrentContext();
+        v8::Context::Scope context_scope(context);
+        auto* api_item = api::DownloadItem::FromOrCreate(isolate, item);
+        v8::Local<v8::Value> v8_item;
+        if (api_item && gin::TryConvertToV8(isolate, api_item, &v8_item)) {
+          promise.Resolve(v8_item);
+        } else {
+          promise.Resolve(v8::Null(isolate).As<v8::Value>());
+        }
+      },
+      std::move(promise), browser_context->GetWeakPtr(), guid));
+
+  download_manager->DownloadUrl(std::move(download_params));
+  return handle;
+}
+
+browser_apis::SecurityStateInfo WebContents::GetSecurityState() const {
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  return browser_apis::BuildSecurityState(web_contents());
+#else
+  return browser_apis::SecurityStateInfo();
+#endif
+}
+
+bool WebContents::ShowCertificateViewer() {
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS) && \
+    (BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN))
+  content::WebContents* wc = web_contents();
+  if (!wc || wc->IsBeingDestroyed())
+    return false;
+  auto info = browser_apis::BuildSecurityState(wc);
+  if (!info.certificate)
+    return false;
+
+  // Defer modal presentation by one UI tick so the JS/IPC caller returns
+  // cleanly before app-modal UI runs.
+  content::GetUIThreadTaskRunner({})->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](base::WeakPtr<content::WebContents> weak_wc,
+                        scoped_refptr<net::X509Certificate> cert) {
+                       if (!weak_wc || weak_wc->IsBeingDestroyed())
+                         return;
+                       electron::ShowPlatformCertificateViewer(
+                           cert.get(), weak_wc->GetTopLevelNativeWindow());
+                     },
+                     wc->GetWeakPtr(), std::move(info.certificate)));
+  return true;
+#else
+  return false;
+#endif
+}
+
+v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
+                                                        gin::Arguments* args) {
+  gin_helper::Promise<v8::Local<v8::Value>> promise(isolate);
+  v8::Local<v8::Promise> handle = promise.GetHandle();
+
+  auto resolve_reason = [isolate](gin_helper::Promise<v8::Local<v8::Value>> p,
+                                  bool filled, const std::string& reason) {
+    v8::HandleScope scope(isolate);
+    v8::Local<v8::Context> ctx = p.GetContext();
+    if (!ctx.IsEmpty()) {
+      v8::Context::Scope ctx_scope(ctx);
+      auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
+      dict.Set("filled", filled);
+      if (!reason.empty())
+        dict.Set("reason", reason);
+      p.Resolve(dict.GetHandle());
+    }
+  };
+
+  gin_helper::Dictionary dict;
+  std::string credential_id;
+  if (!args->GetNext(&dict) || !dict.Get("credentialId", &credential_id) ||
+      credential_id.empty()) {
+    resolve_reason(std::move(promise), false, "not_found");
+    return handle;
+  }
+
+  std::optional<int> frame_id;
+  std::optional<int> process_id;
+  v8::Local<v8::Value> frame_id_val;
+  if (dict.Get("frameId", &frame_id_val) && !frame_id_val->IsUndefined()) {
+    std::vector<int> frame_pair;
+    int raw_frame_id = 0;
+    if (frame_id_val->IsArray() &&
+        gin::ConvertFromV8(isolate, frame_id_val, &frame_pair) &&
+        frame_pair.size() == 2) {
+      process_id = frame_pair[0];
+      frame_id = frame_pair[1];
+    } else if (gin::ConvertFromV8(isolate, frame_id_val, &raw_frame_id)) {
+      frame_id = raw_frame_id;
+      int raw_process_id = 0;
+      if (dict.Get("processId", &raw_process_id))
+        process_id = raw_process_id;
+    } else {
+      resolve_reason(std::move(promise), false, "no_login_form");
+      return handle;
+    }
+  }
+  bool submit = false;
+  dict.Get("submit", &submit);
+
+  content::WebContents* wc = web_contents();
+  if (!wc || wc->IsBeingDestroyed()) {
+    resolve_reason(std::move(promise), false, "no_login_form");
+    return handle;
+  }
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  auto* client = passwords::ElectronPasswordManagerClient::FromWebContents(wc);
+  if (!client) {
+    resolve_reason(std::move(promise), false, "no_login_form");
+    return handle;
+  }
+
+  content::RenderFrameHost* target_rfh = nullptr;
+  if (frame_id && process_id) {
+    if (auto* candidate =
+            content::RenderFrameHost::FromID(*process_id, *frame_id);
+        candidate &&
+        content::WebContents::FromRenderFrameHost(candidate) == wc &&
+        candidate->GetOutermostMainFrame() == wc->GetPrimaryMainFrame()) {
+      target_rfh = candidate;
+    }
+  } else if (frame_id) {
+    if (auto* main_rfh = wc->GetPrimaryMainFrame()) {
+      if (auto* same_process = content::RenderFrameHost::FromID(
+              main_rfh->GetProcess()->GetID(), *frame_id);
+          same_process &&
+          content::WebContents::FromRenderFrameHost(same_process) == wc &&
+          same_process->GetOutermostMainFrame() == main_rfh) {
+        target_rfh = same_process;
+      } else {
+        main_rfh->ForEachRenderFrameHost([&](content::RenderFrameHost* rfh) {
+          if (!target_rfh && rfh->GetRoutingID() == *frame_id) {
+            target_rfh = rfh;
+          }
+        });
+      }
+    }
+  } else {
+    target_rfh = wc->GetPrimaryMainFrame();
+  }
+
+  client->FillSavedCredentialForFrame(
+      target_rfh, credential_id, submit,
+      base::BindOnce(
+          [](gin_helper::Promise<v8::Local<v8::Value>> p, bool filled,
+             std::string reason) {
+            v8::Isolate* iso = p.isolate();
+            v8::HandleScope scope(iso);
+            v8::Local<v8::Context> local_ctx = p.GetContext();
+            if (!local_ctx.IsEmpty()) {
+              v8::Context::Scope ctx_scope(local_ctx);
+              auto out = gin_helper::Dictionary::CreateEmpty(iso);
+              out.Set("filled", filled);
+              if (!filled && !reason.empty())
+                out.Set("reason", reason);
+              p.Resolve(out.GetHandle());
+            }
+          },
+          std::move(promise)));
+#else
+  resolve_reason(std::move(promise), false, "not_found");
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+
+  return handle;
 }
 
 std::u16string WebContents::GetTitle() const {
@@ -5780,6 +6153,10 @@ void WebContents::FillObjectTemplate(v8::Isolate* isolate,
       .SetMethod<&WebContents::Reload>("reload")
       .SetMethod<&WebContents::ReloadIgnoringCache>("reloadIgnoringCache")
       .SetMethod<&WebContents::DownloadURL>("downloadURL")
+      .SetMethod<&WebContents::Download>("download")
+      .SetMethod<&WebContents::GetSecurityState>("getSecurityState")
+      .SetMethod<&WebContents::ShowCertificateViewer>("showCertificateViewer")
+      .SetMethod<&WebContents::FillSavedCredential>("fillSavedCredential")
       .SetMethod<&WebContents::GetURL>("getURL")
       .SetMethod<&WebContents::GetTitle>("getTitle")
       .SetMethod<&WebContents::IsLoading>("isLoading")

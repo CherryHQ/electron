@@ -128,3 +128,63 @@ Returns `Extension[]` - A list of all loaded extensions.
 > [!NOTE]
 > This API cannot be called before the `ready` event of the `app` module
 > is emitted.
+
+#### `extensions.installCrx(crxPath)`
+
+* `crxPath` string - Absolute path to a CRX3 `.crx` Chrome extension package.
+
+Returns `Promise<Extension>` - Resolves with the loaded extension once extracted and registered.
+
+> [!NOTE]
+> This API cannot be called before the `ready` event of the `app` module
+> is emitted.
+
+> [!NOTE]
+> Installing CRX extensions into in-memory (non-persistent) sessions is not
+> supported and will throw an error.
+
+#### `extensions.setExtensionEnabled(extensionId, enabled)`
+
+* `extensionId` string - ID of the installed extension.
+* `enabled` boolean - Whether to enable or disable the extension.
+
+Returns `Promise<void>` - Enables or disables the extension via Chromium's `ExtensionRegistrar`.
+
+#### `extensions.isExtensionEnabled(extensionId)`
+
+* `extensionId` string - ID of the installed extension.
+
+Returns `boolean` - Whether the extension is currently enabled.
+
+#### `extensions.getPermissions(extensionId)`
+
+* `extensionId` string - ID of the installed extension.
+
+Returns [`ExtensionPermissions | null`](structures/extension-permissions.md) - Active API and host permissions granted to the extension.
+
+#### `extensions.setBrowserDelegate(delegate)`
+
+* `delegate` [ExtensionBrowserDelegate](structures/extension-browser-delegate.md) | `null` - Host delegate callbacks for `chrome.action` state updates and `chrome.tabs` create/remove/activate routing.
+
+#### `extensions.registerTab(webContents, [meta])`
+
+* `webContents` [WebContents](web-contents.md) - Browser tab or `<webview>` `WebContents` belonging to this session to expose to extensions.
+* `meta` [ExtensionTabMeta](structures/extension-tab-meta.md) (optional) - Tab index, logical window ID, and active state metadata.
+
+#### `extensions.unregisterTab(webContents)`
+
+* `webContents` [WebContents](web-contents.md) - Previously registered `WebContents` to remove from extension visibility.
+
+#### `extensions.getActionState(extensionId, [tabId])`
+
+* `extensionId` string - ID of the installed extension.
+* `tabId` integer (optional) - Tab `webContents.id` for per-tab overrides, or omitted for default state.
+
+Returns [`ExtensionActionState | null`](structures/extension-action-state.md) - Current resolved action icon, title, badge, enabled state, and popup URL.
+
+#### `extensions.triggerAction(extensionId, tabId)`
+
+* `extensionId` string - ID of the installed extension.
+* `tabId` integer - Target tab `webContents.id`.
+
+Returns `Promise<{ popupUrl?: string }>` - Returns `{ popupUrl }` when the extension configures a popup; otherwise dispatches `chrome.action.onClicked` / `chrome.browserAction.onClicked`.

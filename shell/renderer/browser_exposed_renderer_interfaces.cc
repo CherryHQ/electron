@@ -16,6 +16,11 @@
 #include "components/spellcheck/renderer/spellcheck.h"
 #endif
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+#include "components/visitedlink/common/visitedlink.mojom.h"
+#include "components/visitedlink/renderer/visitedlink_reader.h"
+#endif
+
 namespace {
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
 void BindSpellChecker(
@@ -23,6 +28,16 @@ void BindSpellChecker(
     mojo::PendingReceiver<spellcheck::mojom::SpellChecker> receiver) {
   if (client->GetSpellCheck())
     client->GetSpellCheck()->BindReceiver(std::move(receiver));
+}
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+void BindVisitedLinkNotificationSink(
+    electron::RendererClientBase* client,
+    mojo::PendingReceiver<visitedlink::mojom::VisitedLinkNotificationSink>
+        receiver) {
+  if (auto* reader = client->GetVisitedLinkReader())
+    reader->GetBindCallback().Run(std::move(receiver));
 }
 #endif
 
@@ -34,6 +49,12 @@ void ExposeElectronRendererInterfacesToBrowser(
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   binders->Add<spellcheck::mojom::SpellChecker>(
       base::BindRepeating(&BindSpellChecker, client),
+      base::SequencedTaskRunner::GetCurrentDefault());
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  binders->Add<visitedlink::mojom::VisitedLinkNotificationSink>(
+      base::BindRepeating(&BindVisitedLinkNotificationSink, client),
       base::SequencedTaskRunner::GetCurrentDefault());
 #endif
 }

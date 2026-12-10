@@ -5,10 +5,13 @@
 #ifndef ELECTRON_SHELL_BROWSER_API_ELECTRON_API_DOWNLOAD_ITEM_H_
 #define ELECTRON_SHELL_BROWSER_API_ELECTRON_API_DOWNLOAD_ITEM_H_
 
+#include <cstdint>
+#include <memory>
 #include <string>
 
 #include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
+#include "components/download/public/common/download_danger_type.h"
 #include "components/download/public/common/download_item.h"
 #include "gin/wrappable.h"
 #include "shell/browser/event_emitter_mixin.h"
@@ -40,6 +43,7 @@ class DownloadItem final : public gin::Wrappable<DownloadItem>,
   const char* GetHumanReadableName() const override;
 
   // JS API, but also C++ calls it sometimes
+  void Detach();
   void SetSavePath(const base::FilePath& path);
   base::FilePath GetSavePath() const;
   file_dialog::DialogSettings GetSaveDialogOptions() const;
@@ -78,6 +82,13 @@ class DownloadItem final : public gin::Wrappable<DownloadItem>,
   std::string GetETag() const;
   double GetStartTime() const;
   double GetEndTime() const;
+  std::string GetGuid() const;
+  download::DownloadDangerType GetDangerType() const;
+  download::DownloadItem::InsecureDownloadStatus GetInsecureDownloadStatus()
+      const;
+  std::string GetHash() const;
+  const GURL& GetOriginalUrl() const;
+  download::DownloadItem::TargetDisposition GetTargetDisposition() const;
 
   base::FilePath save_path_;
   file_dialog::DialogSettings dialog_options_;

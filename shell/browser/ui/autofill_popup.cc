@@ -8,12 +8,15 @@
 
 #include "base/i18n/rtl.h"
 #include "content/public/browser/render_frame_host.h"
+#include "electron/buildflags/buildflags.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #include "shell/browser/osr/osr_render_widget_host_view.h"
 #include "shell/browser/osr/osr_view_proxy.h"
 #include "shell/browser/ui/autofill_popup.h"
 #include "shell/browser/ui/views/autofill_popup_view.h"
+#if !BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "shell/common/api/api.mojom.h"
+#endif
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
 #include "ui/display/screen.h"
 #include "ui/gfx/geometry/point.h"
@@ -232,10 +235,21 @@ void AutofillPopup::SetItems(const std::vector<std::u16string>& values,
   view_->DoUpdateBoundsAndRedrawPopup();
 }
 
+void AutofillPopup::SetAcceptCallback(
+    base::RepeatingCallback<void(const std::u16string&)> callback) {
+  accept_callback_ = std::move(callback);
+}
+
 void AutofillPopup::AcceptSuggestion(int index) {
+  if (accept_callback_) {
+    accept_callback_.Run(value_at(index));
+    return;
+  }
+#if !BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   mojo::AssociatedRemote<mojom::ElectronAutofillAgent> autofill_agent;
   frame_host_->GetRemoteAssociatedInterfaces()->GetInterface(&autofill_agent);
   autofill_agent->AcceptDataListSuggestion(value_at(index));
+#endif
 }
 
 void AutofillPopup::UpdatePopupBounds() {

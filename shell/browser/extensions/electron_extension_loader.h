@@ -5,12 +5,15 @@
 #ifndef ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_LOADER_H_
 #define ELECTRON_SHELL_BROWSER_EXTENSIONS_ELECTRON_EXTENSION_LOADER_H_
 
+#include <cstdint>
 #include <string>
 #include <utility>
 
+#include "base/containers/flat_map.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
+#include "base/values.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/common/extension_id.h"
 
@@ -60,9 +63,18 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   void UnloadExtension(const ExtensionId& extension_id,
                        extensions::UnloadedExtensionReason reason);
 
+  void InstallCrx(const base::FilePath& crx_path,
+                  const base::FilePath& extensions_root,
+                  base::OnceCallback<void(const Extension* extension,
+                                          const std::string&)> cb);
+  bool SetExtensionEnabled(const ExtensionId& extension_id, bool enabled);
+  bool IsExtensionEnabled(const ExtensionId& extension_id) const;
+
   raw_ptr<ExtensionRegistrar> registrar() { return extension_registrar_; }
 
  private:
+  class CrxUnpackerClient;
+
   // If the extension loaded successfully, enables it. If it's an app, launches
   // it. If the load failed, updates ShellKeepAliveRequester.
   void FinishExtensionReload(
@@ -70,12 +82,20 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
       std::pair<scoped_refptr<const Extension>, std::string> result);
 
   void FinishExtensionLoad(
+      uint64_t load_seq,
       base::OnceCallback<void(const Extension*, const std::string&)> cb,
       std::pair<scoped_refptr<const Extension>, std::string> result);
+  void FinishExtensionLoadWithRulesets(
+      uint64_t load_seq,
+      base::OnceCallback<void(const Extension*, const std::string&)> cb,
+      std::pair<scoped_refptr<const Extension>, std::string> result,
+      base::DictValue ruleset_install_prefs);
   void AddLoadedExtension(
+      uint64_t load_seq,
       base::OnceCallback<void(const Extension*, const std::string&)> cb,
       scoped_refptr<const Extension> extension,
-      const std::string& error_or_warnings);
+      const std::string& error_or_warnings,
+      base::DictValue ruleset_install_prefs);
   void DoLoadExtensionForReload(const ExtensionId& extension_id,
                                 const base::FilePath& path);
 
@@ -111,6 +131,9 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   // Used by ReloadExtension() to check whether ExtensionRegistrar calls
   // LoadExtensionForReload().
   bool did_schedule_reload_ = false;
+  uint64_t next_load_seq_ = 1;
+  size_t inflight_loads_ = 0;
+  base::flat_map<ExtensionId, uint64_t> uninstalled_before_seq_;
 
   base::WeakPtrFactory<ElectronExtensionLoader> weak_factory_{this};
 };

@@ -68,6 +68,10 @@ void ElectronExtensionSystem::LoadExtension(
     const base::FilePath& extension_dir,
     int load_flags,
     base::OnceCallback<void(const Extension*, const std::string&)> cb) {
+  if (!extension_loader_) {
+    std::move(cb).Run(nullptr, "Extension system has shut down");
+    return;
+  }
   extension_loader_->LoadExtension(extension_dir, load_flags, std::move(cb));
 }
 
@@ -77,12 +81,43 @@ void ElectronExtensionSystem::FinishInitialization() {
 }
 
 void ElectronExtensionSystem::ReloadExtension(const ExtensionId& extension_id) {
+  if (!extension_loader_)
+    return;
   extension_loader_->ReloadExtension(extension_id);
 }
 
 void ElectronExtensionSystem::RemoveExtension(const ExtensionId& extension_id) {
+  if (!extension_loader_)
+    return;
   extension_loader_->UnloadExtension(
       extension_id, extensions::UnloadedExtensionReason::UNINSTALL);
+}
+
+void ElectronExtensionSystem::InstallCrx(
+    const base::FilePath& crx_path,
+    base::OnceCallback<void(const Extension*, const std::string&)> cb) {
+  if (!extension_loader_) {
+    std::move(cb).Run(nullptr, "Extension system has shut down");
+    return;
+  }
+  extension_loader_->InstallCrx(
+      crx_path, browser_context_->GetPath().AppendASCII(kInstallDirectoryName),
+      std::move(cb));
+}
+
+bool ElectronExtensionSystem::SetExtensionEnabled(
+    const ExtensionId& extension_id,
+    bool enabled) {
+  if (!extension_loader_)
+    return false;
+  return extension_loader_->SetExtensionEnabled(extension_id, enabled);
+}
+
+bool ElectronExtensionSystem::IsExtensionEnabled(
+    const ExtensionId& extension_id) const {
+  if (!extension_loader_)
+    return false;
+  return extension_loader_->IsExtensionEnabled(extension_id);
 }
 
 void ElectronExtensionSystem::Shutdown() {
