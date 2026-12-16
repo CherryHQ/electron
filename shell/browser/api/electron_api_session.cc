@@ -1618,7 +1618,9 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
   v8::Isolate* const isolate = JavascriptEnvironment::GetIsolate();
 
   BrowsingDataRemover::DataType data_type_mask = kClearDataTypeAll;
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   bool clear_all_data_types = true;
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   std::vector<url::Origin> origins;
   BrowsingDataFilterBuilder::OriginMatchingMode origin_matching_mode =
       BrowsingDataFilterBuilder::OriginMatchingMode::kThirdPartiesIncluded;
@@ -1629,7 +1631,9 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
     if (std::vector<std::string> data_types;
         options.Get("dataTypes", &data_types)) {
       data_type_mask = GetDataTypeMask(data_types);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
       clear_all_data_types = false;
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
     }
 
     if (bool avoid_closing_connections;
@@ -1718,11 +1722,7 @@ v8::Local<v8::Value> Session::ClearData(gin::Arguments* const args) {
                BrowsingDataFilterBuilder::Mode fmode,
                BrowsingDataFilterBuilder::OriginMatchingMode omode,
                bool passwords_ok) {
-              if (!passwords_ok) {
-                p.RejectWithErrorMessage("Failed to clear saved passwords");
-                return;
-              }
-              if (!weak_context) {
+              if (!weak_context || weak_context->ShutdownStarted()) {
                 if (passwords_ok) {
                   p.Resolve();
                 } else {

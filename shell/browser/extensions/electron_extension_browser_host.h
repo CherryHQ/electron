@@ -130,6 +130,9 @@ class ElectronExtensionBrowserHost : public KeyedService,
   void OnExtensionUnloaded(content::BrowserContext* browser_context,
                            const Extension* extension,
                            UnloadedExtensionReason reason) override;
+  void OnExtensionUninstalled(content::BrowserContext* browser_context,
+                              const Extension* extension,
+                              UninstallReason reason) override;
 
   void SetBrowserDelegate(BrowserDelegate delegate);
   void ClearBrowserDelegate();

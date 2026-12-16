@@ -53,7 +53,7 @@
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/password_manager/core/browser/password_manager.h"
+#include "components/password_manager/core/browser/password_manager.h"  // nogncheck
 #endif
 
 #if BUILDFLAG(IS_LINUX)

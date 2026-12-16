@@ -3587,7 +3587,7 @@ v8::Local<v8::Promise> WebContents::Download(gin::Arguments* args) {
   }
   const std::string guid = base::Uuid::GenerateRandomV4().AsLowercaseString();
   download_params->set_guid(guid);
-  download_params->set_prompt(prompt);
+  download_params->set_prompt(prompt && save_path.empty());
 
   for (const auto& [name, value] : headers) {
     if (base::ToLowerASCII(name) ==
@@ -3681,28 +3681,14 @@ bool WebContents::ShowCertificateViewer() {
 
 v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
                                                         gin::Arguments* args) {
-  gin_helper::Promise<v8::Local<v8::Value>> promise(isolate);
+  gin_helper::Promise<browser_apis::FillCredentialResult> promise(isolate);
   v8::Local<v8::Promise> handle = promise.GetHandle();
-
-  auto resolve_reason = [isolate](gin_helper::Promise<v8::Local<v8::Value>> p,
-                                  bool filled, const std::string& reason) {
-    v8::HandleScope scope(isolate);
-    v8::Local<v8::Context> ctx = p.GetContext();
-    if (!ctx.IsEmpty()) {
-      v8::Context::Scope ctx_scope(ctx);
-      auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
-      dict.Set("filled", filled);
-      if (!reason.empty())
-        dict.Set("reason", reason);
-      p.Resolve(dict.GetHandle());
-    }
-  };
 
   gin_helper::Dictionary dict;
   std::string credential_id;
   if (!args->GetNext(&dict) || !dict.Get("credentialId", &credential_id) ||
       credential_id.empty()) {
-    resolve_reason(std::move(promise), false, "not_found");
+    promise.Resolve(browser_apis::FillCredentialResult{false, "not_found"});
     return handle;
   }
 
@@ -3723,7 +3709,8 @@ v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
       if (dict.Get("processId", &raw_process_id))
         process_id = raw_process_id;
     } else {
-      resolve_reason(std::move(promise), false, "no_login_form");
+      promise.Resolve(
+          browser_apis::FillCredentialResult{false, "no_login_form"});
       return handle;
     }
   }
@@ -3732,14 +3719,14 @@ v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
 
   content::WebContents* wc = web_contents();
   if (!wc || wc->IsBeingDestroyed()) {
-    resolve_reason(std::move(promise), false, "no_login_form");
+    promise.Resolve(browser_apis::FillCredentialResult{false, "no_login_form"});
     return handle;
   }
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   auto* client = passwords::ElectronPasswordManagerClient::FromWebContents(wc);
   if (!client) {
-    resolve_reason(std::move(promise), false, "no_login_form");
+    promise.Resolve(browser_apis::FillCredentialResult{false, "no_login_form"});
     return handle;
   }
 
@@ -3775,23 +3762,14 @@ v8::Local<v8::Promise> WebContents::FillSavedCredential(v8::Isolate* isolate,
   client->FillSavedCredentialForFrame(
       target_rfh, credential_id, submit,
       base::BindOnce(
-          [](gin_helper::Promise<v8::Local<v8::Value>> p, bool filled,
-             std::string reason) {
-            v8::Isolate* iso = p.isolate();
-            v8::HandleScope scope(iso);
-            v8::Local<v8::Context> local_ctx = p.GetContext();
-            if (!local_ctx.IsEmpty()) {
-              v8::Context::Scope ctx_scope(local_ctx);
-              auto out = gin_helper::Dictionary::CreateEmpty(iso);
-              out.Set("filled", filled);
-              if (!filled && !reason.empty())
-                out.Set("reason", reason);
-              p.Resolve(out.GetHandle());
-            }
+          [](gin_helper::Promise<browser_apis::FillCredentialResult> p,
+             bool filled, std::string reason) {
+            p.Resolve(
+                browser_apis::FillCredentialResult{filled, std::move(reason)});
           },
           std::move(promise)));
 #else
-  resolve_reason(std::move(promise), false, "not_found");
+  promise.Resolve(browser_apis::FillCredentialResult{false, "not_found"});
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
   return handle;

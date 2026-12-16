@@ -546,9 +546,12 @@ source_set("electron_lib") {
       "//components/history/core/browser",
       "//components/password_manager/content/browser",
       "//components/password_manager/core/browser",
+      "//components/password_manager/core/browser/affiliation:affiliation_match_helper",
       "//components/password_manager/core/browser/password_store:password_store_impl",
       "//components/password_manager/core/common",
       "//components/visitedlink/browser",
+      "//components/visitedlink/common",
+      "//components/visitedlink/core",
       "//components/visitedlink/renderer",
     ]
   }

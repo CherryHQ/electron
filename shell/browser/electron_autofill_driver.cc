@@ -25,8 +25,8 @@
 #include "ui/gfx/geometry/rect_f.h"
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/autofill/core/common/form_field_data.h"
-#include "shell/browser/passwords/electron_password_manager_client.h"
+#include "components/autofill/core/common/form_field_data.h"  // nogncheck
+#include "shell/browser/passwords/electron_password_manager_client.h"  // nogncheck
 #else
 #include "shell/browser/javascript_environment.h"
 #include "v8/include/v8-local-handle.h"

@@ -22,10 +22,10 @@
 #include "electron/buildflags/buildflags.h"
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/autofill/content/common/mojom/autofill_agent.mojom.h"
-#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"
-#include "components/autofill/core/common/form_data.h"
-#include "components/autofill/core/common/unique_ids.h"
+#include "components/autofill/content/common/mojom/autofill_agent.mojom.h"  // nogncheck
+#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"  // nogncheck
+#include "components/autofill/core/common/form_data.h"   // nogncheck
+#include "components/autofill/core/common/unique_ids.h"  // nogncheck
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "mojo/public/cpp/bindings/associated_remote.h"
 #else

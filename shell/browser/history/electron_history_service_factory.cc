@@ -12,6 +12,7 @@
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/process/process.h"
 #include "base/task/cancelable_task_tracker.h"
 #include "components/history/content/browser/history_database_helper.h"
 #include "components/history/core/browser/history_backend_client.h"
@@ -140,7 +141,8 @@ class LiveHostsVisitedLinkListener final
          !it.IsAtEnd(); it.Advance()) {
       content::RenderProcessHost* rph = it.GetCurrentValue();
       if (rph && rph->GetBrowserContext() == browser_context_ &&
-          rph->IsInitializedAndNotDead()) {
+          rph->IsInitializedAndNotDead() && !rph->IsDeletingSoon() &&
+          rph->GetProcess().IsValid()) {
         inner_->OnRenderProcessHostCreated(rph);
       }
     }

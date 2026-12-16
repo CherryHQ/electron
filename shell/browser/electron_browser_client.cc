@@ -254,13 +254,13 @@
 #endif  // BUILDFLAG(ENABLE_PROMPT_API)
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"
-#include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
+#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"  // nogncheck
+#include "components/password_manager/content/browser/content_password_manager_driver_factory.h"  // nogncheck
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/history/content/browser/visited_link_navigation_throttle.h"
-#include "shell/browser/history/electron_history_service_factory.h"
+#include "components/history/content/browser/visited_link_navigation_throttle.h"  // nogncheck
+#include "shell/browser/history/electron_history_service_factory.h"  // nogncheck
 #include "third_party/blink/public/common/features.h"
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
@@ -1286,9 +1286,8 @@ void ElectronBrowserClient::CreateThrottlesForNavigation(
     if (auto* wc = registry.GetNavigationHandle().GetWebContents()) {
       auto* context = wc->GetBrowserContext();
       if (context && !context->IsOffTheRecord()) {
-        if (auto* history_service =
-                history_api::ElectronHistoryServiceFactory::GetForBrowserContext(
-                    context, /*create=*/false)) {
+        if (auto* history_service = history_api::ElectronHistoryServiceFactory::
+                GetForBrowserContext(context, /*create=*/false)) {
           registry.AddThrottle(std::make_unique<VisitedLinkNavigationThrottle>(
               registry, history_service));
         }

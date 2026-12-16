@@ -181,6 +181,19 @@ struct HistoryVisitRemovedInfo {
   std::vector<GURL> urls;
 };
 
+struct FillCredentialResult {
+  FillCredentialResult();
+  FillCredentialResult(bool filled, std::string reason);
+  FillCredentialResult(const FillCredentialResult&);
+  FillCredentialResult& operator=(const FillCredentialResult&);
+  FillCredentialResult(FillCredentialResult&&);
+  FillCredentialResult& operator=(FillCredentialResult&&);
+  ~FillCredentialResult();
+
+  bool filled = false;
+  std::string reason;
+};
+
 std::string PageTransitionToString(ui::PageTransition transition);
 ui::PageTransition StringToPageTransition(std::string_view transition);
 
@@ -288,6 +301,13 @@ struct Converter<electron::browser_apis::HistoryVisitRemovedInfo> {
   static v8::Local<v8::Value> ToV8(
       v8::Isolate* isolate,
       const electron::browser_apis::HistoryVisitRemovedInfo& val);
+};
+
+template <>
+struct Converter<electron::browser_apis::FillCredentialResult> {
+  static v8::Local<v8::Value> ToV8(
+      v8::Isolate* isolate,
+      const electron::browser_apis::FillCredentialResult& val);
 };
 
 }  // namespace gin
