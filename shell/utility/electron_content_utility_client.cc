@@ -21,8 +21,8 @@
 #include "shell/services/node/public/mojom/node_service.mojom.h"
 
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
-#include "components/services/unzip/public/mojom/unzipper.mojom.h"
-#include "components/services/unzip/unzipper_impl.h"
+#include "components/services/unzip/public/mojom/unzipper.mojom.h"  // nogncheck
+#include "components/services/unzip/unzipper_impl.h"                // nogncheck
 #endif
 
 #if BUILDFLAG(IS_WIN)

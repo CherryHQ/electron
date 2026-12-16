@@ -191,9 +191,11 @@ bool HasMismatchedManifestKey(const base::DictValue* original_manifest,
 
 void DeleteCrxDirectoryAndPruneParent(const base::FilePath& extension_dir,
                                       const base::FilePath& crx_root) {
+  if (!IsContainedInCrxRoot(crx_root, extension_dir))
+    return;
   base::DeletePathRecursively(extension_dir);
   base::FilePath parent = extension_dir.DirName();
-  if (parent != crx_root && crx_root.IsParent(parent) &&
+  if (parent != crx_root && IsContainedInCrxRoot(crx_root, parent) &&
       base::IsDirectoryEmpty(parent)) {
     base::DeleteFile(parent);
   }
@@ -777,7 +779,9 @@ void ElectronExtensionLoader::PostUninstallExtension(
   base::FilePath crx_root = browser_context_->GetPath()
                                 .AppendASCII(kInstallDirectoryName)
                                 .AppendASCII("crx");
-  if (extension && crx_root.IsParent(extension->path())) {
+  if (extension &&
+      extension->location() == mojom::ManifestLocation::kInternal &&
+      IsContainedInCrxRoot(crx_root, extension->path())) {
     if (done_callback) {
       GetExtensionFileTaskRunner()->PostTaskAndReply(
           FROM_HERE,

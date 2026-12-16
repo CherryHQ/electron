@@ -720,11 +720,12 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
   const int resolved_tab_id = contents->ID();
   web_contents_ = contents->web_contents()->GetWeakPtr();
 
-  ElectronExtensionBrowserHost* active_host = nullptr;
-  if (params->update_properties.active && *params->update_properties.active) {
-    active_host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+  const bool should_activate =
+      params->update_properties.active && *params->update_properties.active;
+  if (should_activate) {
+    auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
         browser_context());
-    if (!active_host || !active_host->delegate().activate_tab) {
+    if (!host || !host->delegate().activate_tab) {
       return RespondNow(Error("Tab activation is not supported"));
     }
   }
@@ -745,8 +746,13 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
       api_wc->SetAudioMuted(*params->update_properties.muted);
   }
 
-  if (active_host) {
-    auto activate_cb = active_host->delegate().activate_tab;
+  if (should_activate) {
+    auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+        browser_context());
+    if (!host || !host->delegate().activate_tab) {
+      return RespondNow(Error("Tab activation is not supported"));
+    }
+    auto activate_cb = host->delegate().activate_tab;
     activate_cb.Run(resolved_tab_id,
                     base::BindOnce(&TabsUpdateFunction::OnActivateTabComplete,
                                    base::WrapRefCounted(this)));
