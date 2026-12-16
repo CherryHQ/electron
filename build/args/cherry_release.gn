@@ -4,7 +4,7 @@ import("//electron/build/args/release.gn")
 # Keep Cherry-specific GN flags here instead of modifying upstream release.gn.
 #
 # Drop bulky Blink/V8 DWARF to shrink ThinLTO cache, sccache entries, and link time.
-# Overall symbol_level / enable_dsyms is controlled by CI (0 for test builds, 1 for release tags).
+# Overall symbol_level / enable_dsyms is controlled by CI (0 by default; opt-in 1 via build_symbols=true).
 blink_symbol_level = 0
 v8_symbol_level = 0
 
