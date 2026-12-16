@@ -215,7 +215,7 @@ v8::Local<v8::Value> SessionDownloads::GetAll(v8::Isolate* isolate) const {
       manager->GetAllDownloads(&downloads);
       v8_items.reserve(downloads.size());
       for (download::DownloadItem* item : downloads) {
-        if (IsDownloadPrevented(item))
+        if (item->IsSavePackageDownload() || IsDownloadPrevented(item))
           continue;
         if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
           v8::Local<v8::Value> v8_item;
@@ -234,7 +234,7 @@ v8::Local<v8::Value> SessionDownloads::GetByGuid(
   if (browser_context_) {
     if (auto* manager = browser_context_->GetDownloadManager()) {
       if (download::DownloadItem* item = manager->GetDownloadByGuid(guid)) {
-        if (IsDownloadPrevented(item))
+        if (item->IsSavePackageDownload() || IsDownloadPrevented(item))
           return v8::Null(isolate);
         if (auto* api_item = DownloadItem::FromOrCreate(isolate, item)) {
           v8::Local<v8::Value> out;

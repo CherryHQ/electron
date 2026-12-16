@@ -155,10 +155,18 @@ void DeleteDirQuietly(const base::FilePath& dir) {
     base::DeletePathRecursively(dir);
 }
 
+bool IsContainedInCrxRoot(const base::FilePath& crx_root,
+                          const base::FilePath& path) {
+  return !path.empty() && !path.ReferencesParent() && crx_root.IsParent(path);
+}
+
 bool ContainsSymlink(const base::FilePath& root_dir) {
-  base::FileEnumerator enumerator(
-      root_dir, /*recursive=*/true,
-      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES);
+  int file_type =
+      base::FileEnumerator::FILES | base::FileEnumerator::DIRECTORIES;
+#if BUILDFLAG(IS_POSIX)
+  file_type |= base::FileEnumerator::SHOW_SYM_LINKS;
+#endif
+  base::FileEnumerator enumerator(root_dir, /*recursive=*/true, file_type);
   for (base::FilePath path = enumerator.Next(); !path.empty();
        path = enumerator.Next()) {
     if (base::IsLink(path))
@@ -403,7 +411,7 @@ void ElectronExtensionLoader::UnloadExtension(
   }
   if (inflight_loads_ > 0 &&
       reason == extensions::UnloadedExtensionReason::UNINSTALL) {
-    uninstalled_before_seq_[extension_id] = next_load_seq_;
+    uninstalled_before_seq_[extension_id] = next_load_seq_++;
   }
   if (reason == extensions::UnloadedExtensionReason::UNINSTALL) {
     if (existing) {
@@ -419,8 +427,7 @@ void ElectronExtensionLoader::UnloadExtension(
       if (info) {
         prefs->OnExtensionUninstalled(extension_id, info->extension_location,
                                       /*external_uninstall=*/false);
-        if (!info->extension_path.empty() &&
-            crx_root.IsParent(info->extension_path)) {
+        if (IsContainedInCrxRoot(crx_root, info->extension_path)) {
           GetExtensionFileTaskRunner()->PostTask(
               FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
                                         info->extension_path, crx_root));
@@ -520,7 +527,7 @@ void ElectronExtensionLoader::FinishExtensionLoadWithRulesets(
          scoped_refptr<const Extension> ext, std::string warnings,
          base::DictValue prefs_dict) {
         if (!weak_loader) {
-          if (ext && crx_root_dir.IsParent(ext->path())) {
+          if (ext && IsContainedInCrxRoot(crx_root_dir, ext->path())) {
             GetExtensionFileTaskRunner()->PostTask(
                 FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
                                           ext->path(), crx_root_dir));
@@ -534,12 +541,21 @@ void ElectronExtensionLoader::FinishExtensionLoadWithRulesets(
       weak_factory_.GetWeakPtr(), load_seq, crx_root, std::move(cb), extension,
       result.second, std::move(ruleset_install_prefs));
 
+  bool was_removed = false;
+  if (extension) {
+    if (auto it = uninstalled_before_seq_.find(extension->id());
+        it != uninstalled_before_seq_.end() && load_seq < it->second) {
+      was_removed = true;
+    }
+  }
+
   // A worker registered by a previous launch keeps running the script it was
   // registered with, and the extension's files can change between launches
   // without its version changing. Unregister it so the worker is registered
   // again from the files being loaded now.
   auto* task_queue = ServiceWorkerTaskQueue::Get(browser_context_);
-  if (extension && !IsCrxDowngrade(browser_context_, extension.get()) &&
+  if (extension && !was_removed &&
+      !IsCrxDowngrade(browser_context_, extension.get()) &&
       BackgroundInfo::IsServiceWorkerBased(extension.get()) &&
       task_queue->RetrieveRegisteredServiceWorkerVersion(extension->id())
           .IsValid()) {
@@ -570,14 +586,16 @@ void ElectronExtensionLoader::AddLoadedExtension(
       was_removed = true;
     }
   }
-  if (inflight_loads_ > 0 && --inflight_loads_ == 0)
+  if (inflight_loads_ > 0 && --inflight_loads_ == 0) {
     uninstalled_before_seq_.clear();
+    reload_invalidated_before_seq_.clear();
+  }
 
   if (was_removed) {
     base::FilePath crx_root = browser_context_->GetPath()
                                   .AppendASCII(kInstallDirectoryName)
                                   .AppendASCII("crx");
-    if (crx_root.IsParent(extension->path())) {
+    if (IsContainedInCrxRoot(crx_root, extension->path())) {
       GetExtensionFileTaskRunner()->PostTaskAndReply(
           FROM_HERE,
           base::BindOnce(&DeleteCrxDirectoryAndPruneParent, extension->path(),
@@ -593,7 +611,7 @@ void ElectronExtensionLoader::AddLoadedExtension(
     base::FilePath crx_root = browser_context_->GetPath()
                                   .AppendASCII(kInstallDirectoryName)
                                   .AppendASCII("crx");
-    if (crx_root.IsParent(extension->path())) {
+    if (IsContainedInCrxRoot(crx_root, extension->path())) {
       GetExtensionFileTaskRunner()->PostTaskAndReply(
           FROM_HERE,
           base::BindOnce(&DeleteCrxDirectoryAndPruneParent, extension->path(),
@@ -610,6 +628,8 @@ void ElectronExtensionLoader::AddLoadedExtension(
   }
 
   if (extension) {
+    if (inflight_loads_ > 0)
+      reload_invalidated_before_seq_[extension->id()] = next_load_seq_++;
     ExtensionPrefs* extension_prefs = ExtensionPrefs::Get(browser_context_);
     base::FilePath old_crx_path;
 
@@ -674,7 +694,7 @@ void ElectronExtensionLoader::AddLoadedExtension(
       base::FilePath crx_root = browser_context_->GetPath()
                                     .AppendASCII(kInstallDirectoryName)
                                     .AppendASCII("crx");
-      if (crx_root.IsParent(old_crx_path)) {
+      if (IsContainedInCrxRoot(crx_root, old_crx_path)) {
         GetExtensionFileTaskRunner()->PostTaskAndReply(
             FROM_HERE,
             base::BindOnce(&DeleteCrxDirectoryAndPruneParent, old_crx_path,
@@ -696,11 +716,38 @@ void ElectronExtensionLoader::AddLoadedExtension(
 
 void ElectronExtensionLoader::FinishExtensionReload(
     const ExtensionId& old_extension_id,
+    uint64_t reload_seq,
     std::pair<scoped_refptr<const Extension>, std::string> result) {
-  scoped_refptr<const Extension> extension = result.first;
-  if (extension && extension->id() == old_extension_id) {
-    extension_registrar_->AddExtension(extension);
+  bool was_invalidated = false;
+  if (auto it = uninstalled_before_seq_.find(old_extension_id);
+      it != uninstalled_before_seq_.end() && reload_seq < it->second) {
+    was_invalidated = true;
   }
+  if (auto it = reload_invalidated_before_seq_.find(old_extension_id);
+      it != reload_invalidated_before_seq_.end() && reload_seq < it->second) {
+    was_invalidated = true;
+  }
+  if (inflight_loads_ > 0 && --inflight_loads_ == 0) {
+    uninstalled_before_seq_.clear();
+    reload_invalidated_before_seq_.clear();
+  }
+
+  scoped_refptr<const Extension> extension = result.first;
+  if (was_invalidated || !extension || extension->id() != old_extension_id ||
+      IsCrxDowngrade(browser_context_, extension.get())) {
+    return;
+  }
+  if (extension->location() == mojom::ManifestLocation::kInternal) {
+    auto* prefs = ExtensionPrefs::Get(browser_context_);
+    auto installed_info =
+        prefs ? prefs->GetInstalledExtensionInfo(old_extension_id)
+              : std::nullopt;
+    if (!installed_info ||
+        installed_info->extension_path != extension->path()) {
+      return;
+    }
+  }
+  extension_registrar_->AddExtension(extension);
 }
 
 void ElectronExtensionLoader::PreAddExtension(const Extension* extension,
@@ -756,7 +803,7 @@ void ElectronExtensionLoader::DoLoadExtensionForReload(
   base::FilePath crx_root = browser_context_->GetPath()
                                 .AppendASCII(kInstallDirectoryName)
                                 .AppendASCII("crx");
-  bool is_crx = crx_root.IsParent(path);
+  bool is_crx = IsContainedInCrxRoot(crx_root, path);
   if (!is_crx) {
     if (auto* registry = ExtensionRegistry::Get(browser_context_)) {
       if (const Extension* installed =
@@ -776,11 +823,13 @@ void ElectronExtensionLoader::DoLoadExtensionForReload(
     }
   }
 
+  const uint64_t reload_seq = next_load_seq_++;
+  ++inflight_loads_;
   if (is_crx) {
     GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
         FROM_HERE, base::BindOnce(&LoadCrxExtension, path, extension_id),
         base::BindOnce(&ElectronExtensionLoader::FinishExtensionReload,
-                       weak_factory_.GetWeakPtr(), extension_id));
+                       weak_factory_.GetWeakPtr(), extension_id, reload_seq));
   } else {
     // TODO(nornagon): we should save whether file access was granted
     // when loading this extension and retain it here. As is, reloading an
@@ -789,7 +838,7 @@ void ElectronExtensionLoader::DoLoadExtensionForReload(
     GetExtensionFileTaskRunner()->PostTaskAndReplyWithResult(
         FROM_HERE, base::BindOnce(&LoadUnpacked, path, load_flags),
         base::BindOnce(&ElectronExtensionLoader::FinishExtensionReload,
-                       weak_factory_.GetWeakPtr(), extension_id));
+                       weak_factory_.GetWeakPtr(), extension_id, reload_seq));
   }
   did_schedule_reload_ = true;
 }

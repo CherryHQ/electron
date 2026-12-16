@@ -59,6 +59,11 @@ bool IsSafeDownloadSavePath(const base::FilePath& path) {
   return !base::IsLink(path) && !base::DirectoryExists(path);
 }
 
+bool IsDownloadStopped(download::DownloadItem* item) {
+  return !item || item->IsDone() ||
+         api::ShouldBlockDownloadCompletionForMaxBytes(item);
+}
+
 base::FilePath MakeIntermediateDownloadPath(const base::FilePath& save_path) {
   return save_path.AddExtensionASCII(".crdownload");
 }
@@ -74,11 +79,14 @@ void CompleteDownloadTarget(
     if (auto* api_download = api::DownloadItem::FromDownloadItem(item))
       api_download->SetSavePath(target_path);
   }
+  const bool can_use_intermediate =
+      use_intermediate_path &&
+      browser_apis::IsValidAbsoluteSavePath(target_path);
   download::DownloadTargetInfo target_info;
   target_info.target_path = target_path;
   target_info.intermediate_path =
-      use_intermediate_path ? MakeIntermediateDownloadPath(target_path)
-                            : target_path;
+      can_use_intermediate ? MakeIntermediateDownloadPath(target_path)
+                           : target_path;
   target_info.target_disposition = disposition;
   target_info.insecure_download_status = item->GetInsecureDownloadStatus();
   std::move(callback).Run(std::move(target_info));
@@ -331,7 +339,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPathGenerated(
   ScopedAllowBlockingForElectron allow_blocking;
 
   auto* item = download_manager_->GetDownloadByGuid(download_guid);
-  if (!item || item->IsDone()) {
+  if (IsDownloadStopped(item)) {
     CancelDownloadTarget(item, /*cancel_item=*/false, std::move(callback));
     return;
   }
@@ -375,7 +383,7 @@ void ElectronDownloadManagerDelegate::ShowSaveDialogForDownload(
   ScopedAllowBlockingForElectron allow_blocking;
 
   auto* item = download_manager_->GetDownloadByGuid(download_guid);
-  if (!item || item->IsDone()) {
+  if (IsDownloadStopped(item)) {
     CancelDownloadTarget(item, /*cancel_item=*/false, std::move(callback));
     return;
   }
@@ -433,7 +441,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
   auto* item = download_manager_
                    ? download_manager_->GetDownloadByGuid(download_guid)
                    : nullptr;
-  if (!item || item->IsDone()) {
+  if (IsDownloadStopped(item)) {
     CancelDownloadTarget(item, /*cancel_item=*/false,
                          std::move(download_callback));
     return;
@@ -442,7 +450,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
   if (decision && decision->action == "prompt") {
     if (decision->max_bytes && *decision->max_bytes > 0) {
       api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
-      if (item->IsDone()) {
+      if (IsDownloadStopped(item)) {
         CancelDownloadTarget(item, /*cancel_item=*/false,
                              std::move(download_callback));
         return;
@@ -462,7 +470,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
       if (IsSafeDownloadSavePath(*decision->save_path)) {
         if (decision->max_bytes && *decision->max_bytes > 0) {
           api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
-          if (item->IsDone()) {
+          if (IsDownloadStopped(item)) {
             CancelDownloadTarget(item, /*cancel_item=*/false,
                                  std::move(download_callback));
             return;
@@ -480,7 +488,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
                 IsSafeDownloadSavePath(explicit_target.save_path))) {
       if (decision->max_bytes && *decision->max_bytes > 0) {
         api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
-        if (item->IsDone()) {
+        if (IsDownloadStopped(item)) {
           CancelDownloadTarget(item, /*cancel_item=*/false,
                                std::move(download_callback));
           return;
@@ -494,7 +502,7 @@ void ElectronDownloadManagerDelegate::OnDownloadPolicyDecision(
     } else if (explicit_target.save_path.empty() && !default_path.empty()) {
       if (decision->max_bytes && *decision->max_bytes > 0) {
         api::AttachDownloadMaxBytesLimit(item, *decision->max_bytes);
-        if (item->IsDone()) {
+        if (IsDownloadStopped(item)) {
           CancelDownloadTarget(item, /*cancel_item=*/false,
                                std::move(download_callback));
           return;
@@ -523,7 +531,7 @@ void ElectronDownloadManagerDelegate::OnDownloadSaveDialogDone(
   DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
 
   auto* item = download_manager_->GetDownloadByGuid(download_guid);
-  if (!item || item->IsDone()) {
+  if (IsDownloadStopped(item)) {
     CancelDownloadTarget(item, /*cancel_item=*/false,
                          std::move(download_callback));
     return;
@@ -578,14 +586,14 @@ bool ElectronDownloadManagerDelegate::DetermineDownloadTarget(
     pending_options_.erase(it);
   }
 
-  if (download->IsDone()) {
+  if (IsDownloadStopped(download)) {
     CancelDownloadTarget(download, /*cancel_item=*/false, std::move(*callback));
     return true;
   }
 
   if (pending && pending->max_bytes > 0) {
     api::AttachDownloadMaxBytesLimit(download, pending->max_bytes);
-    if (download->IsDone()) {
+    if (IsDownloadStopped(download)) {
       CancelDownloadTarget(download, /*cancel_item=*/false,
                            std::move(*callback));
       return true;

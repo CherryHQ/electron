@@ -258,6 +258,14 @@ void ElectronExtensionBrowserHost::OnExtensionUnloaded(
     icon_caches_.erase(extension->id());
 }
 
+void ElectronExtensionBrowserHost::OnExtensionUninstalled(
+    content::BrowserContext* browser_context,
+    const Extension* extension,
+    UninstallReason reason) {
+  if (extension)
+    icon_caches_.erase(extension->id());
+}
+
 void ElectronExtensionBrowserHost::SetBrowserDelegate(
     BrowserDelegate delegate) {
   if (shutting_down_)
@@ -602,17 +610,24 @@ ExtensionActionState ElectronExtensionBrowserHost::GetActionState(
     }
   }
 
-  auto& cache = icon_caches_[extension->id()];
-  if (tab_id >= 0) {
-    if (auto it = cache.per_tab_icon_data_urls.find(tab_id);
-        it != cache.per_tab_icon_data_urls.end()) {
-      state.icon_data_url = it->second;
-      return state;
+  auto* registry = ExtensionRegistry::Get(browser_context_);
+  const bool is_enabled =
+      registry && registry->enabled_extensions().Contains(extension->id());
+  if (auto it = icon_caches_.find(extension->id()); it != icon_caches_.end()) {
+    const auto& cache = it->second;
+    if (tab_id >= 0) {
+      if (auto tab_it = cache.per_tab_icon_data_urls.find(tab_id);
+          tab_it != cache.per_tab_icon_data_urls.end()) {
+        state.icon_data_url = tab_it->second;
+        return state;
+      }
     }
-  }
-  if (!cache.default_icon_data_url.empty()) {
-    state.icon_data_url = cache.default_icon_data_url;
-  } else if (!cache.default_icon_requested) {
+    if (!cache.default_icon_data_url.empty()) {
+      state.icon_data_url = cache.default_icon_data_url;
+    } else if (is_enabled && !cache.default_icon_requested) {
+      LoadDefaultIconAsync(extension);
+    }
+  } else if (is_enabled) {
     LoadDefaultIconAsync(extension);
   }
   return state;
@@ -860,6 +875,9 @@ void ElectronExtensionBrowserHost::LoadDefaultIconAsync(
     const Extension* extension) {
   if (shutting_down_ || !extension || !browser_context_)
     return;
+  auto* registry = ExtensionRegistry::Get(browser_context_);
+  if (!registry || !registry->enabled_extensions().Contains(extension->id()))
+    return;
   auto& cache = icon_caches_[extension->id()];
   if (cache.default_icon_requested)
     return;
@@ -907,8 +925,16 @@ void ElectronExtensionBrowserHost::OnDefaultIconLoaded(
   auto* registry = ExtensionRegistry::Get(browser_context_);
   const Extension* extension =
       registry ? registry->enabled_extensions().GetByID(extension_id) : nullptr;
-  if (!extension)
+  if (!extension) {
+    if (auto it = icon_caches_.find(extension_id); it != icon_caches_.end()) {
+      if (it->second.default_icon_explicitly_set) {
+        it->second.default_icon_requested = false;
+      } else {
+        icon_caches_.erase(it);
+      }
+    }
     return;
+  }
   auto it = icon_caches_.find(extension_id);
   if (it == icon_caches_.end() ||
       it->second.default_icon_generation != generation ||

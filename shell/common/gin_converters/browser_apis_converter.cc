@@ -152,6 +152,18 @@ HistoryVisitRemovedInfo& HistoryVisitRemovedInfo::operator=(
     HistoryVisitRemovedInfo&&) = default;
 HistoryVisitRemovedInfo::~HistoryVisitRemovedInfo() = default;
 
+FillCredentialResult::FillCredentialResult() = default;
+FillCredentialResult::FillCredentialResult(bool filled, std::string reason)
+    : filled(filled), reason(std::move(reason)) {}
+FillCredentialResult::FillCredentialResult(const FillCredentialResult&) =
+    default;
+FillCredentialResult& FillCredentialResult::operator=(
+    const FillCredentialResult&) = default;
+FillCredentialResult::FillCredentialResult(FillCredentialResult&&) = default;
+FillCredentialResult& FillCredentialResult::operator=(FillCredentialResult&&) =
+    default;
+FillCredentialResult::~FillCredentialResult() = default;
+
 std::string PageTransitionToString(ui::PageTransition transition) {
   switch (ui::PageTransitionStripQualifier(transition)) {
     case ui::PAGE_TRANSITION_TYPED:
@@ -525,6 +537,17 @@ Converter<electron::browser_apis::HistoryVisitRemovedInfo>::ToV8(
   auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
   dict.Set("allHistory", val.all_history);
   dict.Set("urls", val.urls);
+  return ConvertToV8(isolate, dict);
+}
+
+v8::Local<v8::Value>
+Converter<electron::browser_apis::FillCredentialResult>::ToV8(
+    v8::Isolate* isolate,
+    const electron::browser_apis::FillCredentialResult& val) {
+  auto dict = gin_helper::Dictionary::CreateEmpty(isolate);
+  dict.Set("filled", val.filled);
+  if (!val.filled && !val.reason.empty())
+    dict.Set("reason", val.reason);
   return ConvertToV8(isolate, dict);
 }
 

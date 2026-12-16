@@ -352,7 +352,8 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
       continue;
     }
 
-    if (params->query_info.window_id) {
+    if (params->query_info.window_id &&
+        *params->query_info.window_id != extension_misc::kUnknownWindowId) {
       const int target_win =
           *params->query_info.window_id == extension_misc::kCurrentWindowId
               ? current_window_id
@@ -387,10 +388,8 @@ ExtensionFunction::ResponseAction TabsQueryFunction::Run() {
 
     tabs::Tab tab;
     tab.id = contents->ID();
-    if (meta) {
-      tab.index = meta->index;
-      tab.window_id = meta->window_id;
-    }
+    tab.index = effective_index;
+    tab.window_id = effective_window_id;
     if (has_privileged_access) {
       tab.title = base::UTF16ToUTF8(wc->GetTitle());
       tab.url = committed_url.spec();
@@ -721,6 +720,15 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
   const int resolved_tab_id = contents->ID();
   web_contents_ = contents->web_contents()->GetWeakPtr();
 
+  ElectronExtensionBrowserHost* active_host = nullptr;
+  if (params->update_properties.active && *params->update_properties.active) {
+    active_host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
+        browser_context());
+    if (!active_host || !active_host->delegate().activate_tab) {
+      return RespondNow(Error("Tab activation is not supported"));
+    }
+  }
+
   // Navigate the tab to a new location if the url is different.
   std::string error;
   if (params->update_properties.url) {
@@ -737,13 +745,8 @@ ExtensionFunction::ResponseAction TabsUpdateFunction::Run() {
       api_wc->SetAudioMuted(*params->update_properties.muted);
   }
 
-  if (params->update_properties.active && *params->update_properties.active) {
-    auto* host = ElectronExtensionBrowserHost::FromBrowserContextIfExists(
-        browser_context());
-    if (!host || !host->delegate().activate_tab) {
-      return RespondNow(Error("Tab activation is not supported"));
-    }
-    auto activate_cb = host->delegate().activate_tab;
+  if (active_host) {
+    auto activate_cb = active_host->delegate().activate_tab;
     activate_cb.Run(resolved_tab_id,
                     base::BindOnce(&TabsUpdateFunction::OnActivateTabComplete,
                                    base::WrapRefCounted(this)));

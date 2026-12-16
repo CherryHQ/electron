@@ -79,6 +79,7 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   // it. If the load failed, updates ShellKeepAliveRequester.
   void FinishExtensionReload(
       const ExtensionId& old_extension_id,
+      uint64_t reload_seq,
       std::pair<scoped_refptr<const Extension>, std::string> result);
 
   void FinishExtensionLoad(
@@ -134,6 +135,7 @@ class ElectronExtensionLoader : public ExtensionRegistrar::Delegate {
   uint64_t next_load_seq_ = 1;
   size_t inflight_loads_ = 0;
   base::flat_map<ExtensionId, uint64_t> uninstalled_before_seq_;
+  base::flat_map<ExtensionId, uint64_t> reload_invalidated_before_seq_;
 
   base::WeakPtrFactory<ElectronExtensionLoader> weak_factory_{this};
 };

@@ -17,8 +17,8 @@
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/visitedlink/common/visitedlink.mojom.h"
-#include "components/visitedlink/renderer/visitedlink_reader.h"
+#include "components/visitedlink/common/visitedlink.mojom.h"     // nogncheck
+#include "components/visitedlink/renderer/visitedlink_reader.h"  // nogncheck
 #endif
 
 namespace {

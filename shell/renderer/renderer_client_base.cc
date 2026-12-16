@@ -37,11 +37,11 @@
 #include "shell/renderer/content_settings_observer.h"
 #include "shell/renderer/electron_api_service_impl.h"
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/autofill/content/renderer/autofill_agent.h"
-#include "components/autofill/content/renderer/form_autofill_util.h"
-#include "components/autofill/content/renderer/password_autofill_agent.h"
-#include "components/autofill/content/renderer/password_generation_agent.h"
-#include "components/autofill/core/common/unique_ids.h"
+#include "components/autofill/content/renderer/autofill_agent.h"  // nogncheck
+#include "components/autofill/content/renderer/form_autofill_util.h"  // nogncheck
+#include "components/autofill/content/renderer/password_autofill_agent.h"  // nogncheck
+#include "components/autofill/content/renderer/password_generation_agent.h"  // nogncheck
+#include "components/autofill/core/common/unique_ids.h"  // nogncheck
 #include "content/public/renderer/render_frame_observer.h"
 #include "mojo/public/cpp/bindings/associated_receiver_set.h"
 #include "shell/common/api/api.mojom.h"
@@ -78,7 +78,7 @@
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/visitedlink/renderer/visitedlink_reader.h"
+#include "components/visitedlink/renderer/visitedlink_reader.h"  // nogncheck
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 
 #if BUILDFLAG(IS_WIN)

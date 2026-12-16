@@ -92,7 +92,7 @@
 #include "shell/common/extensions/electron_extensions_client.h"
 #endif  // BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
 
-#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) || \
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) ||  \
     BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
     BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
 #include "components/pref_registry/pref_registry_syncable.h"
@@ -100,8 +100,8 @@
 #endif
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/password_manager/core/browser/password_manager.h"
-#include "components/password_manager/core/common/password_manager_pref_names.h"
+#include "components/password_manager/core/browser/password_manager.h"  // nogncheck
+#include "components/password_manager/core/common/password_manager_pref_names.h"  // nogncheck
 #endif
 
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
@@ -470,7 +470,7 @@ void ElectronBrowserContext::InitPrefs() {
   }
 #endif
 
-#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) || \
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) ||  \
     BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
     BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   auto registry = base::MakeRefCounted<user_prefs::PrefRegistrySyncable>();
@@ -514,7 +514,7 @@ void ElectronBrowserContext::InitPrefs() {
 #endif
 
   prefs_ = prefs_factory.Create(registry.get());
-#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) || \
+#if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS) ||  \
     BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER) || \
     BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   user_prefs::UserPrefs::Set(this, prefs_.get());

@@ -13,7 +13,7 @@
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"
+#include "components/autofill/content/common/mojom/autofill_driver.mojom.h"  // nogncheck
 #else
 #include "shell/common/api/api.mojom.h"
 #endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)

@@ -213,18 +213,18 @@ ElectronPasswordStore::~ElectronPasswordStore() {
 void ElectronPasswordStore::Shutdown() {
   prefs_ = nullptr;
 #if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
-  auto pending = std::move(pending_consumers_);
-  pending_consumers_.clear();
-  for (const auto& consumer : pending) {
-    consumer->CancelForShutdown();
-  }
-  pending.clear();
   blocked_origins_refresh_pending_ = false;
   blocked_origins_refresh_dirty_ = false;
   if (store_) {
     store_->RemoveObserver(this);
     store_->ShutdownOnUIThread();
     store_.reset();
+  }
+  weak_factory_.InvalidateWeakPtrs();
+  auto pending = std::move(pending_consumers_);
+  pending_consumers_.clear();
+  for (const auto& consumer : pending) {
+    consumer->CancelForShutdown();
   }
 #endif
 }

@@ -64,6 +64,18 @@ struct Converter<electron::passwords::CredentialSecret> {
 };
 
 template <>
+struct Converter<std::optional<electron::passwords::CredentialSecret>> {
+  static v8::Local<v8::Value> ToV8(
+      v8::Isolate* isolate,
+      const std::optional<electron::passwords::CredentialSecret>& val) {
+    if (!val)
+      return v8::Null(isolate);
+    return Converter<electron::passwords::CredentialSecret>::ToV8(isolate,
+                                                                  *val);
+  }
+};
+
+template <>
 struct Converter<electron::passwords::PasswordImportResult> {
   static v8::Local<v8::Value> ToV8(
       v8::Isolate* isolate,
@@ -180,37 +192,24 @@ v8::Local<v8::Promise> SessionPasswords::ListSummaries(v8::Isolate* isolate,
 
 v8::Local<v8::Promise> SessionPasswords::GetSecret(v8::Isolate* isolate,
                                                    const std::string& id) {
-  gin_helper::Promise<v8::Local<v8::Value>> promise(isolate);
+  gin_helper::Promise<std::optional<passwords::CredentialSecret>> promise(
+      isolate);
   v8::Local<v8::Promise> handle = promise.GetHandle();
 
   auto* store = passwords::ElectronPasswordStore::Get(browser_context_.get());
   if (!store) {
-    v8::HandleScope scope(isolate);
-    v8::Local<v8::Context> ctx = promise.GetContext();
-    if (!ctx.IsEmpty()) {
-      v8::Context::Scope ctx_scope(ctx);
-      promise.Resolve(v8::Null(isolate).As<v8::Value>());
-    }
+    promise.Resolve(std::optional<passwords::CredentialSecret>{});
     return handle;
   }
 
-  store->GetSecret(id,
-                   base::BindOnce(
-                       [](gin_helper::Promise<v8::Local<v8::Value>> p,
-                          std::optional<passwords::CredentialSecret> secret) {
-                         v8::Isolate* iso = p.isolate();
-                         v8::HandleScope scope(iso);
-                         v8::Local<v8::Context> ctx = p.GetContext();
-                         if (ctx.IsEmpty())
-                           return;
-                         v8::Context::Scope ctx_scope(ctx);
-                         if (!secret) {
-                           p.Resolve(v8::Null(iso).As<v8::Value>());
-                         } else {
-                           p.Resolve(gin::ConvertToV8(iso, *secret));
-                         }
-                       },
-                       std::move(promise)));
+  store->GetSecret(
+      id,
+      base::BindOnce(
+          [](gin_helper::Promise<std::optional<passwords::CredentialSecret>> p,
+             std::optional<passwords::CredentialSecret> secret) {
+            p.Resolve(std::move(secret));
+          },
+          std::move(promise)));
   return handle;
 }
 
