@@ -53,6 +53,9 @@ class Extensions;
 class NetLog;
 class Protocol;
 class ServiceWorkerContext;
+class SessionDownloads;
+class SessionHistory;
+class SessionPasswords;
 class UtilityProcessWrapper;
 class WebRequest;
 
@@ -164,6 +167,17 @@ class Session final : public gin::Wrappable<Session>,
   api::ServiceWorkerContext* ServiceWorkerContext();
   WebRequest* WebRequest(v8::Isolate* isolate);
   api::NetLog* NetLog(v8::Isolate* isolate);
+  api::SessionDownloads* Downloads(v8::Isolate* isolate);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  api::SessionHistory* History(v8::Isolate* isolate);
+  api::SessionPasswords* Passwords(v8::Isolate* isolate);
+#endif
+  void SetNavigationSafetyHandler(v8::Isolate* isolate,
+                                  v8::Local<v8::Value> val,
+                                  gin::Arguments* args);
+  void SetDownloadPolicyHandler(v8::Isolate* isolate,
+                                v8::Local<v8::Value> val,
+                                gin::Arguments* args);
   api::UtilityProcessWrapper* LocalAIHandler();
   base::CallbackListSubscription AddAIHandlerChangedCallback(
       base::RepeatingClosure callback);
@@ -215,6 +229,11 @@ class Session final : public gin::Wrappable<Session>,
   cppgc::Member<api::NetLog> net_log_;
   cppgc::Member<api::ServiceWorkerContext> service_worker_context_;
   cppgc::Member<api::WebRequest> web_request_;
+  cppgc::Member<api::SessionDownloads> downloads_;
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  cppgc::Member<api::SessionHistory> history_;
+  cppgc::Member<api::SessionPasswords> passwords_;
+#endif
   cppgc::WeakMember<api::UtilityProcessWrapper> local_ai_handler_;
 
   raw_ptr<v8::Isolate> isolate_;

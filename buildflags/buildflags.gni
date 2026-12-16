@@ -14,6 +14,9 @@ declare_args() {
   # Enable Prompt API support.
   enable_prompt_api = true
 
+  # Enable Cherry Studio native browser APIs.
+  enable_cherry_browser_apis = true
+
   # The version of Electron.
   # Packagers and vendor builders should set this in gn args to avoid running
   # the script that reads git tag.

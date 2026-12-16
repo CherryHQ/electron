@@ -69,6 +69,8 @@ jobs:
         with:
           fetch-depth: 0
           filter: blob:none
+      - name: Lint Cherry Electron boundaries
+        run: node script/cherry/lint-electron-boundaries.mjs
       - id: meta
         name: Resolve version, release tag and platform matrix
         env:

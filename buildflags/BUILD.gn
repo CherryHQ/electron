@@ -13,6 +13,7 @@ buildflag_header("buildflags") {
     "ENABLE_ELECTRON_EXTENSIONS=$enable_electron_extensions",
     "ENABLE_BUILTIN_SPELLCHECKER=$enable_builtin_spellchecker",
     "ENABLE_PROMPT_API=$enable_prompt_api",
+    "ENABLE_CHERRY_BROWSER_APIS=$enable_cherry_browser_apis",
   ]
 
   if (electron_vendor_version != "") {

@@ -5,9 +5,11 @@
 #ifndef ELECTRON_SHELL_RENDERER_RENDERER_CLIENT_BASE_H_
 #define ELECTRON_SHELL_RENDERER_RENDERER_CLIENT_BASE_H_
 
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 
 #include "content/public/renderer/content_renderer_client.h"
 #include "electron/buildflags/buildflags.h"
@@ -17,6 +19,20 @@
 #include "services/service_manager/public/cpp/local_interface_provider.h"
 
 class SpellCheck;
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+namespace net {
+class SchemefulSite;
+}  // namespace net
+
+namespace url {
+class Origin;
+}  // namespace url
+
+namespace visitedlink {
+class VisitedLinkReader;
+}
 #endif
 
 namespace blink {
@@ -113,6 +129,12 @@ class RendererClientBase : public content::ContentRendererClient
   SpellCheck* GetSpellCheck() { return spellcheck_.get(); }
 #endif
 
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  visitedlink::VisitedLinkReader* GetVisitedLinkReader() const {
+    return visited_link_reader_.get();
+  }
+#endif
+
  protected:
   void BindProcess(v8::Isolate* isolate,
                    gin_helper::Dictionary* process,
@@ -174,6 +196,16 @@ class RendererClientBase : public content::ContentRendererClient
       blink::URLLoaderThrottleProviderType provider_type) override;
   bool ShouldNotifyServiceWorkerOnWebSocketActivity(
       v8::Local<v8::Context> context) override;
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  uint64_t VisitedLinkHash(std::string_view canonical_url) override;
+  uint64_t PartitionedVisitedLinkFingerprint(
+      std::string_view canonical_link_url,
+      const net::SchemefulSite& top_level_site,
+      const url::Origin& frame_origin) override;
+  bool IsLinkVisited(uint64_t link_hash) override;
+  void AddOrUpdateVisitedLinkSalt(const url::Origin& origin,
+                                  uint64_t salt) override;
+#endif
 
  private:
 #if BUILDFLAG(ENABLE_ELECTRON_EXTENSIONS)
@@ -190,6 +222,10 @@ class RendererClientBase : public content::ContentRendererClient
 
 #if BUILDFLAG(ENABLE_BUILTIN_SPELLCHECKER)
   std::unique_ptr<SpellCheck> spellcheck_;
+#endif
+
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+  std::unique_ptr<visitedlink::VisitedLinkReader> visited_link_reader_;
 #endif
 };
 

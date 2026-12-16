@@ -35,6 +35,7 @@
 #include "gin/per_isolate_data.h"
 #include "shell/browser/api/electron_api_app.h"
 #include "shell/common/api/electron_bindings.h"
+#include "shell/common/browser_api_version.h"
 #include "shell/common/electron_command_line.h"
 #include "shell/common/gin_converters/callback_converter.h"
 #include "shell/common/gin_converters/file_path_converter.h"
@@ -1243,6 +1244,10 @@ void OnNodePreload(node::Environment* env,
   if (dict.Get("versions", &versions)) {
     versions.SetReadOnly(ELECTRON_PROJECT_NAME, ELECTRON_VERSION_STRING);
     versions.SetReadOnly("chrome", CHROME_VERSION_STRING);
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+    versions.SetReadOnly(electron::browser_apis::kContractVersionKey,
+                         electron::browser_apis::kContractVersion);
+#endif
 #if BUILDFLAG(HAS_VENDOR_VERSION)
     versions.SetReadOnly(BUILDFLAG(VENDOR_VERSION_NAME),
                          BUILDFLAG(VENDOR_VERSION_VALUE));

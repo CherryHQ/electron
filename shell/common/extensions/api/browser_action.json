@@ -59,6 +59,7 @@
               "tabId": {
                 "type": "integer",
                 "optional": true,
+                "minimum": 0,
                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
               }
             }
@@ -132,6 +133,7 @@
               "tabId": {
                 "type": "integer",
                 "optional": true,
+                "minimum": 0,
                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
               }
             }
@@ -208,6 +210,7 @@
               "tabId": {
                 "type": "integer",
                 "optional": true,
+                "minimum": 0,
                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
               }
             }
@@ -262,6 +265,7 @@
               "tabId": {
                 "type": "integer",
                 "optional": true,
+                "minimum": 0,
                 "description": "Limits the change to when a particular tab is selected. Automatically resets when the tab is closed."
               }
             }

@@ -126,6 +126,10 @@ A `string` representing Chrome's version string.
 
 A `string` representing Electron's version string.
 
+Builds compiled with `enable_cherry_browser_apis = true` also populate
+`process.versions['cherry-browser-api']` (a read-only `string`) with the SemVer
+contract version of the Cherry Browser API extensions.
+
 ### `process.windowsStore` _Readonly_
 
 A `boolean`. If the app is running as an MSIX package (including AppX for Windows Store),

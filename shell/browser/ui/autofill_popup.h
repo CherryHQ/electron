@@ -7,6 +7,7 @@
 
 #include <vector>
 
+#include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "ui/gfx/font_list.h"
 #include "ui/gfx/geometry/rect.h"
@@ -42,6 +43,8 @@ class AutofillPopup : private views::ViewObserver {
 
   void SetItems(const std::vector<std::u16string>& values,
                 const std::vector<std::u16string>& labels);
+  void SetAcceptCallback(
+      base::RepeatingCallback<void(const std::u16string&)> callback);
   void UpdatePopupBounds();
 
   gfx::Rect popup_bounds_in_view();
@@ -95,6 +98,8 @@ class AutofillPopup : private views::ViewObserver {
 
   // The parent view that the popup view shows on. Weak ref.
   raw_ptr<views::View> parent_ = nullptr;
+
+  base::RepeatingCallback<void(const std::u16string&)> accept_callback_;
 };
 
 }  // namespace electron

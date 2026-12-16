@@ -17,10 +17,17 @@ namespace electron {
 AutofillDriverFactory::~AutofillDriverFactory() = default;
 
 // static
+#if BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
+void AutofillDriverFactory::BindAutofillDriver(
+    mojo::PendingAssociatedReceiver<autofill::mojom::AutofillDriver>
+        pending_receiver,
+    content::RenderFrameHost* render_frame_host) {
+#else
 void AutofillDriverFactory::BindAutofillDriver(
     mojo::PendingAssociatedReceiver<mojom::ElectronAutofillDriver>
         pending_receiver,
     content::RenderFrameHost* render_frame_host) {
+#endif  // BUILDFLAG(ENABLE_CHERRY_BROWSER_APIS)
   DCHECK(render_frame_host);
 
   content::WebContents* web_contents =
