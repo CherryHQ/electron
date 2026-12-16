@@ -32,6 +32,7 @@
 #include "components/visitedlink/core/visited_link.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/common/content_features.h"
 #include "content/public/common/url_constants.h"
 #include "net/base/schemeful_site.h"
 #include "third_party/blink/public/common/features.h"
@@ -137,12 +138,20 @@ class LiveHostsVisitedLinkListener final
     if (seeded_existing_hosts_)
       return;
     seeded_existing_hosts_ = true;
+    const bool non_guest_skips_pause =
+        base::FeatureList::IsEnabled(
+            features::kSkipIPCChannelPausingForNonGuests) &&
+        !features::kSkipIPCChannelPausingForNonGuestsInternalWebUiOnly.Get();
     for (auto it = content::RenderProcessHost::AllHostsIterator();
          !it.IsAtEnd(); it.Advance()) {
       content::RenderProcessHost* rph = it.GetCurrentValue();
-      if (rph && rph->GetBrowserContext() == browser_context_ &&
-          rph->IsInitializedAndNotDead() && !rph->IsDeletingSoon() &&
-          rph->GetProcess().IsValid()) {
+      if (!rph || rph->GetBrowserContext() != browser_context_ ||
+          !rph->IsInitializedAndNotDead() || rph->IsDeletingSoon()) {
+        continue;
+      }
+      const bool channel_paused_until_launch =
+          rph->IsForGuestsOnly() || !non_guest_skips_pause;
+      if (!channel_paused_until_launch || rph->GetProcess().IsValid()) {
         inner_->OnRenderProcessHostCreated(rph);
       }
     }
