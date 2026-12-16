@@ -33,7 +33,7 @@ on:
         default: false
         type: boolean
       build_symbols:
-        description: 'Generate lightweight Breakpad symbols (symbol_level=1) for crashReporter/Sentry (auto-enabled on release tags)'
+        description: 'Generate lightweight Breakpad symbols (symbol_level=1) for crashReporter/Sentry (opt-in)'
         default: false
         type: boolean
   push:
@@ -88,7 +88,7 @@ jobs:
           tag=$IN_TAG
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
           build_symbols=0
-          if [ -n "$tag" ] || [ "${IN_BUILD_SYMBOLS:-false}" = true ]; then
+          if [ "${IN_BUILD_SYMBOLS:-false}" = true ]; then
             build_symbols=1
           fi
           matrix=$(python3 - "$IN_PLATFORMS" <<'EOF'
