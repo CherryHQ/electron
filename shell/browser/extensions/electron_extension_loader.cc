@@ -429,7 +429,8 @@ void ElectronExtensionLoader::UnloadExtension(
       if (info) {
         prefs->OnExtensionUninstalled(extension_id, info->extension_location,
                                       /*external_uninstall=*/false);
-        if (IsContainedInCrxRoot(crx_root, info->extension_path)) {
+        if (info->extension_location == mojom::ManifestLocation::kInternal &&
+            IsContainedInCrxRoot(crx_root, info->extension_path)) {
           GetExtensionFileTaskRunner()->PostTask(
               FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
                                         info->extension_path, crx_root));
@@ -529,7 +530,8 @@ void ElectronExtensionLoader::FinishExtensionLoadWithRulesets(
          scoped_refptr<const Extension> ext, std::string warnings,
          base::DictValue prefs_dict) {
         if (!weak_loader) {
-          if (ext && IsContainedInCrxRoot(crx_root_dir, ext->path())) {
+          if (ext && ext->location() == mojom::ManifestLocation::kInternal &&
+              IsContainedInCrxRoot(crx_root_dir, ext->path())) {
             GetExtensionFileTaskRunner()->PostTask(
                 FROM_HERE, base::BindOnce(&DeleteCrxDirectoryAndPruneParent,
                                           ext->path(), crx_root_dir));
@@ -597,7 +599,8 @@ void ElectronExtensionLoader::AddLoadedExtension(
     base::FilePath crx_root = browser_context_->GetPath()
                                   .AppendASCII(kInstallDirectoryName)
                                   .AppendASCII("crx");
-    if (IsContainedInCrxRoot(crx_root, extension->path())) {
+    if (extension->location() == mojom::ManifestLocation::kInternal &&
+        IsContainedInCrxRoot(crx_root, extension->path())) {
       GetExtensionFileTaskRunner()->PostTaskAndReply(
           FROM_HERE,
           base::BindOnce(&DeleteCrxDirectoryAndPruneParent, extension->path(),
@@ -643,9 +646,11 @@ void ElectronExtensionLoader::AddLoadedExtension(
           extension_prefs->GetInstalledExtensionInfo(extension->id());
       const bool has_existing =
           old_extension != nullptr || installed_info.has_value();
-      if (old_extension) {
+      if (old_extension &&
+          old_extension->location() == mojom::ManifestLocation::kInternal) {
         old_crx_path = old_extension->path();
-      } else if (installed_info) {
+      } else if (installed_info && installed_info->extension_location ==
+                                       mojom::ManifestLocation::kInternal) {
         old_crx_path = installed_info->extension_path;
       }
       base::flat_set<int> disable_reasons;
@@ -807,23 +812,17 @@ void ElectronExtensionLoader::DoLoadExtensionForReload(
   base::FilePath crx_root = browser_context_->GetPath()
                                 .AppendASCII(kInstallDirectoryName)
                                 .AppendASCII("crx");
-  bool is_crx = IsContainedInCrxRoot(crx_root, path);
-  if (!is_crx) {
-    if (auto* registry = ExtensionRegistry::Get(browser_context_)) {
-      if (const Extension* installed =
-              registry->GetInstalledExtension(extension_id);
-          installed &&
-          installed->location() == mojom::ManifestLocation::kInternal) {
-        is_crx = true;
-      }
-    }
-  }
-  if (!is_crx) {
-    if (auto* prefs = ExtensionPrefs::Get(browser_context_)) {
-      auto info = prefs->GetInstalledExtensionInfo(extension_id);
-      if (info &&
-          info->extension_location == mojom::ManifestLocation::kInternal)
-        is_crx = true;
+  bool is_crx = false;
+  auto* registry = ExtensionRegistry::Get(browser_context_);
+  if (const Extension* installed =
+          registry ? registry->GetInstalledExtension(extension_id) : nullptr) {
+    is_crx = installed->location() == mojom::ManifestLocation::kInternal;
+  } else if (auto* prefs = ExtensionPrefs::Get(browser_context_)) {
+    auto info = prefs->GetInstalledExtensionInfo(extension_id);
+    if (info &&
+        info->extension_location == mojom::ManifestLocation::kInternal &&
+        info->extension_path == path && IsContainedInCrxRoot(crx_root, path)) {
+      is_crx = true;
     }
   }
 
