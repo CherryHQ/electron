@@ -149,11 +149,31 @@ for arch in "${arch_list[@]}"; do
 
   log "ninja $out ${targets[*]}"
   # Compilers occasionally segfault under Rosetta/virtualization; ninja resumes
-  # where it stopped, so retry a couple of times before giving up.
-  for attempt in 1 2 3; do
-    if ninja -C "$out" -j "$JOBS" "${targets[@]}"; then break; fi
-    if [ $attempt = 3 ]; then echo "ninja failed 3 times" >&2; exit 1; fi
-    echo "::warning::ninja $out failed (attempt $attempt), retrying"
+  # where it stopped. Retry up to 10 times on Linux (3 elsewhere) when a crash
+  # signal occurred or build progress was made, and fail fast on deterministic errors.
+  max_attempts=${CHERRY_NINJA_MAX_ATTEMPTS:-$([ "$PLATFORM" = linux ] && echo 10 || echo 3)}
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    before_done=$(wc -l <"$out/.ninja_log" 2>/dev/null || echo 0)
+    ninja_log=$(mktemp)
+    if ninja -C "$out" -j "$JOBS" "${targets[@]}" 2>&1 | tee "$ninja_log"; then
+      rm -f "$ninja_log"
+      break
+    fi
+    after_done=$(wc -l <"$out/.ninja_log" 2>/dev/null || echo 0)
+    crashed=0
+    if grep -qE 'Segmentation fault|Bus error|Illegal instruction|Killed|signal [0-9]+' "$ninja_log"; then
+      crashed=1
+    fi
+    rm -f "$ninja_log"
+    if [ "$attempt" -ge "$max_attempts" ]; then
+      echo "ninja failed after $attempt attempts" >&2
+      exit 1
+    fi
+    if [ "$crashed" = 0 ] && [ "$after_done" -le "$before_done" ]; then
+      echo "ninja failed without crash signal or build progress; not retrying" >&2
+      exit 1
+    fi
+    echo "::warning::ninja $out failed (attempt $attempt/$max_attempts, crashed=$crashed, progress=$((after_done - before_done))), retrying"
   done
   endlog
 
