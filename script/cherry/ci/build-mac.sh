@@ -19,5 +19,21 @@ else
   echo "[cherry-ci] proxy ${CHERRY_HOST_PROXY:-<unset>} unreachable, connecting directly"
 fi
 
+TOOLCHAIN_DIR=${CHERRY_WIN_TOOLCHAIN_DIR:-$BUILD_ROOT/win-toolchain}
+if [ -f "$TOOLCHAIN_DIR/HASH" ] && [ -f "$BUILD_ROOT/mac/src/build/vs_toolchain.py" ]; then
+  expected_hash=$(sed -n "s/^TOOLCHAIN_HASH = '\([^']*\)'.*/\1/p" \
+    "$BUILD_ROOT/mac/src/build/vs_toolchain.py" | head -n 1)
+  pkg_hash=$(tr -d '[:space:]' <"$TOOLCHAIN_DIR/HASH")
+  if [ -n "$expected_hash" ] && [ -n "$pkg_hash" ]; then
+    export DEPOT_TOOLS_WIN_TOOLCHAIN=1
+    export DEPOT_TOOLS_WIN_TOOLCHAIN_BASE_URL="$TOOLCHAIN_DIR"
+    export "GYP_MSVS_HASH_${expected_hash}=${pkg_hash}"
+  else
+    export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+  fi
+else
+  export DEPOT_TOOLS_WIN_TOOLCHAIN=0
+fi
+
 exec "$HERE/build-tree.sh" "$BUILD_ROOT/mac" mac "$REF" "$VERSION" "$ARCHS" \
   "$BUILD_ROOT/artifacts/$OUT_SUB" "${CHERRY_MAC_JOBS:-32}"
