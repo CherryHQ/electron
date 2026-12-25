@@ -71,11 +71,21 @@ if [ "$SYNC" = 1 ]; then
   fi
 fi
 
+ELECTRON_VERSION=${CHERRY_ELECTRON_VERSION:-}
+if [ -z "$ELECTRON_VERSION" ]; then
+  ELECTRON_VERSION=$(git -C "$REPO_ROOT" describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-cherry*' HEAD)
+fi
+ELECTRON_VERSION=${ELECTRON_VERSION#v}
+if [ -z "$ELECTRON_VERSION" ]; then
+  echo "[dev-build] could not resolve Electron version from CHERRY_ELECTRON_VERSION or git tags" >&2
+  exit 1
+fi
+
 mkdir -p "$OUT_DIR"
 {
   echo "$ARGS_IMPORT"
   echo "target_cpu = \"$CPU\""
-  echo 'override_electron_version = "45.2.2"'
+  echo "override_electron_version = \"$ELECTRON_VERSION\""
   echo 'cc_wrapper = "sccache"'
   echo "v8_snapshot_toolchain = \"//electron/build/toolchain/mac:clang_${CPU}_snapshot\""
   if [ "$MODE" = release ]; then
