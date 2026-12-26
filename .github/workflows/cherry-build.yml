@@ -87,6 +87,13 @@ jobs:
           fi
           tag=$IN_TAG
           if [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME; fi
+          if [[ "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)- ]]; then
+            tag_version="${BASH_REMATCH[1]}"
+            if [ "$version" != "$tag_version" ]; then
+              echo "::error::Resolved electron_version ($version) does not match release tag ($tag -> $tag_version). Did you push upstream tag v$tag_version to origin?" >&2
+              exit 1
+            fi
+          fi
           build_symbols=0
           if [ "${IN_BUILD_SYMBOLS:-false}" = true ]; then
             build_symbols=1
